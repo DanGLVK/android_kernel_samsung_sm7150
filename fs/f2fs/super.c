@@ -1955,6 +1955,7 @@ static int f2fs_remount(struct super_block *sb, int *flags, char *data)
 		clear_opt(sbi, MERGE_CHECKPOINT);
 		f2fs_stop_ckpt_thread(sbi);
 	} else {
+		f2fs_flush_ckpt_thread(sbi);
 		err = f2fs_start_ckpt_thread(sbi);
 		if (err)
 			goto restore_gc;
