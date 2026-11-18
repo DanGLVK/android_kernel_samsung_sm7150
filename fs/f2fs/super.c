@@ -1977,7 +1977,8 @@ static int f2fs_remount(struct super_block *sb, int *flags, char *data)
 			goto restore_gc;
 	}
 
-	if ((*flags & MS_RDONLY) || !test_opt(sbi, MERGE_CHECKPOINT)) {
+	if ((*flags & MS_RDONLY) || test_opt(sbi, DISABLE_CHECKPOINT) ||
+			!test_opt(sbi, MERGE_CHECKPOINT)) {
 		clear_opt(sbi, MERGE_CHECKPOINT);
 		f2fs_stop_ckpt_thread(sbi);
 	} else {
@@ -3932,9 +3933,11 @@ reset_checkpoint:
 
 	f2fs_tuning_parameters(sbi);
 
-	err = f2fs_start_ckpt_thread(sbi);
-	if (err)
-		goto sync_free_meta;
+	if (!test_opt(sbi, DISABLE_CHECKPOINT)) {
+		err = f2fs_start_ckpt_thread(sbi);
+		if (err)
+			goto sync_free_meta;
+	}
 
 	f2fs_notice(sbi, "Mounted with checkpoint version = %llx",
 		    cur_cp_version(F2FS_CKPT(sbi)));
