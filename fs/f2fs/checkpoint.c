@@ -1735,7 +1735,13 @@ static void flush_remained_ckpt_reqs(struct f2fs_sb_info *sbi,
 
 void f2fs_flush_ckpt_thread(struct f2fs_sb_info *sbi)
 {
+	struct ckpt_req_control *cprc = &sbi->cprc_info;
+
 	flush_remained_ckpt_reqs(sbi, NULL);
+
+	/* Let's wait for the previous dispatched checkpoint. */
+	while (atomic_read(&cprc->queued_ckpt))
+		io_schedule_timeout(DEFAULT_IO_TIMEOUT);
 }
 
 int f2fs_issue_checkpoint(struct f2fs_sb_info *sbi)
