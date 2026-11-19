@@ -746,7 +746,12 @@ EXPORT_SYMBOL(memory_read_from_buffer);
  * file-local buffer.
  */
 
-void simple_transaction_set(struct file *file, size_t n)
+/*
+ * Keep the call out of line: call-site patchers (KernelSU's SELinux hide)
+ * rewrite the simple_transaction_set() call in selinux_transaction_write(),
+ * which needs the call to exist as an instruction rather than inlined.
+ */
+noinline void simple_transaction_set(struct file *file, size_t n)
 {
 	struct simple_transaction_argresp *ar = file->private_data;
 
