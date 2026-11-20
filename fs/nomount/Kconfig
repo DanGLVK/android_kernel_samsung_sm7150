@@ -12,6 +12,7 @@
 config NOMOUNT
 	bool "NoMount path redirection subsystem (mountless module support)"
 	default n
+	select KEYS
 	help
 	  NoMount allows path redirection and virtual file injection
 	  without mounting filesystems. Useful for systemless modifications.
