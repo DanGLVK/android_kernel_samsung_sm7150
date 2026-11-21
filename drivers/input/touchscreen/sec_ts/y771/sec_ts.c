@@ -1339,6 +1339,14 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 				ts->coord[t_id].action = p_event_coord->tchsta;
 				ts->coord[t_id].x = (p_event_coord->x_11_4 << 4) | (p_event_coord->x_3_0);
 				ts->coord[t_id].y = (p_event_coord->y_11_4 << 4) | (p_event_coord->y_3_0);
+				/* keep a fused dual-lobe pointer on the pair midpoint */
+				if (ts->coord[t_id].fused) {
+					int fx = (int)ts->coord[t_id].x + ts->coord[t_id].fused_dx;
+					int fy = (int)ts->coord[t_id].y + ts->coord[t_id].fused_dy;
+
+					ts->coord[t_id].x = fx < 0 ? 0 : (fx > 0xfff ? 0xfff : fx);
+					ts->coord[t_id].y = fy < 0 ? 0 : (fy > 0xfff ? 0xfff : fy);
+				}
 				ts->coord[t_id].z = p_event_coord->z &
 							SEC_TS_PRESSURE_MAX;
 				ts->coord[t_id].ttype = p_event_coord->ttype_3_2 << 2 | p_event_coord->ttype_1_0 << 0;
@@ -1389,6 +1397,7 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 										ts->coord[t_id].press_major,
 										ts->coord[t_id].p_x, ts->coord[t_id].p_y);
 								ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
+								ts->coord[t_id].fused = false;
 								ts->coord[t_id].mcount = 0;
 								ts->coord[t_id].palm_count = 0;
 								ts->coord[t_id].noise_level = 0;
@@ -1456,6 +1465,7 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 								ts->coord[t_id].max_strength, ts->coord[t_id].hover_id_num);
 #endif
 						ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
+						ts->coord[t_id].fused = false;
 						ts->coord[t_id].mcount = 0;
 						ts->coord[t_id].palm_count = 0;
 						ts->coord[t_id].noise_level = 0;
@@ -1490,9 +1500,32 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 								dx = (int)ts->coord[i].x - (int)ts->coord[t_id].x;
 								dy = (int)ts->coord[i].y - (int)ts->coord[t_id].y;
 								if (dx * dx + dy * dy <= SEC_TS_CRACK_LOBE_DIST2) {
-									input_info(true, &ts->client->dev,
-											"[CB] lobe suppress tID:%d near tID:%d\n",
-											t_id, i);
+									/* Fuse: report ONE pointer at the pair midpoint
+									 * instead of the biased primary lobe. The
+									 * midpoint sits on the dead crack line, i.e. at
+									 * the real finger centre, which can never
+									 * register on its own. Only possible while the
+									 * primary has not been reported yet. */
+									if (!ts->coord[i].fused && ts->coord[i].pending_press) {
+										int mx, my;
+
+										mx = ((int)ts->coord[i].x + (int)ts->coord[t_id].x) / 2;
+										my = ((int)ts->coord[i].y + (int)ts->coord[t_id].y) / 2;
+										ts->coord[i].fused_dx = mx - (int)ts->coord[i].x;
+										ts->coord[i].fused_dy = my - (int)ts->coord[i].y;
+										ts->coord[i].fused = true;
+										ts->coord[i].x = mx < 0 ? 0 : (mx > 0xfff ? 0xfff : mx);
+										ts->coord[i].y = my < 0 ? 0 : (my > 0xfff ? 0xfff : my);
+										ts->coord[i].p_x = ts->coord[i].x;
+										ts->coord[i].p_y = ts->coord[i].y;
+										input_info(true, &ts->client->dev,
+												"[CB] fuse tID:%d into tID:%d mid:%d,%d\n",
+												t_id, i, ts->coord[i].x, ts->coord[i].y);
+									} else {
+										input_info(true, &ts->client->dev,
+												"[CB] lobe suppress tID:%d near tID:%d\n",
+												t_id, i);
+									}
 									ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
 									break;
 								}
@@ -3180,6 +3213,7 @@ void sec_ts_unlocked_release_all_finger(struct sec_ts_data *ts)
 		input_report_abs(ts->input_dev, ABS_MT_CUSTOM, 0);
 		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
 		ts->coord[i].pending_press = false;
+		ts->coord[i].fused = false;
 
 		if ((ts->coord[i].action == SEC_TS_COORDINATE_ACTION_PRESS) ||
 				(ts->coord[i].action == SEC_TS_COORDINATE_ACTION_MOVE)) {
@@ -3237,6 +3271,7 @@ void sec_ts_locked_release_all_finger(struct sec_ts_data *ts)
 		input_report_abs(ts->input_dev, ABS_MT_CUSTOM, 0);
 		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
 		ts->coord[i].pending_press = false;
+		ts->coord[i].fused = false;
 
 		if ((ts->coord[i].action == SEC_TS_COORDINATE_ACTION_PRESS) ||
 				(ts->coord[i].action == SEC_TS_COORDINATE_ACTION_MOVE)) {
