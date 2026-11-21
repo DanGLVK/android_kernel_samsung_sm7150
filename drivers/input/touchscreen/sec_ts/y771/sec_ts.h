@@ -732,14 +732,6 @@ struct sec_ts_coordinate {
 	u8 press_z;
 	u8 press_major;
 	u8 press_minor;
-	/* crack dual-lobe fusion: when the second lobe of one physical contact
-	 * presses nearby, the pair is reported as ONE pointer at the pair
-	 * midpoint (= finger centre, which sits on the dead crack line and can
-	 * never register by itself); fused_dx/dy shift this slot's subsequent
-	 * frames so the pointer stays on the fused position */
-	bool fused;
-	s16 fused_dx;
-	s16 fused_dy;
 	bool palm;
 	int palm_count;
 	u8 left_event;
