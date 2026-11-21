@@ -1398,14 +1398,19 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 							}
 
 							ts->touch_count++;
+							ts->all_finger_count++;
+							ts->coord[t_id].max_energy_x = 0;
+							ts->coord[t_id].max_energy_y = 0;
 							input_mt_slot(ts->input_dev, t_id);
 							input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, 1);
 							input_report_key(ts->input_dev, BTN_TOUCH, 1);
 							input_report_key(ts->input_dev, BTN_TOOL_FINGER, 1);
 							input_report_abs(ts->input_dev, ABS_MT_POSITION_X, ts->coord[t_id].p_x);
 							input_report_abs(ts->input_dev, ABS_MT_POSITION_Y, ts->coord[t_id].p_y);
+							input_report_abs(ts->input_dev, ABS_MT_TOUCH_MAJOR, ts->coord[t_id].press_major);
+							input_report_abs(ts->input_dev, ABS_MT_TOUCH_MINOR, ts->coord[t_id].press_minor);
 							if (ts->plat_data->support_mt_pressure)
-								input_report_abs(ts->input_dev, ABS_MT_PRESSURE, ts->coord[t_id].z);
+								input_report_abs(ts->input_dev, ABS_MT_PRESSURE, ts->coord[t_id].press_z);
 							input_sync(ts->input_dev);
 						}
 
@@ -1464,6 +1469,7 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 						 * contact started. */
 						ts->coord[t_id].press_z = ts->coord[t_id].z;
 						ts->coord[t_id].press_major = ts->coord[t_id].major;
+						ts->coord[t_id].press_minor = ts->coord[t_id].minor;
 
 						/* Crack lobe suppression: a second slot pressing while a
 						 * nearby slot is still active is the second lobe of one
