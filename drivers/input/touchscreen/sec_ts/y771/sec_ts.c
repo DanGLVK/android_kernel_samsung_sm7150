@@ -1433,8 +1433,13 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 						ts->coord[t_id].hover_id_num = 0;
 
 					} else if (ts->coord[t_id].action == SEC_TS_COORDINATE_ACTION_PRESS) {
-						/* Mitigation 1: Drop ghost pulses from cracked digitizer (z:14-19, major:3-4) */
-						if (ts->coord[t_id].z < 20 && ts->coord[t_id].major < 5) {
+						/* Mitigation 1: drop only far-below-threshold pulses.
+						 * Widened from z<20 && major<5 to isolate whether the
+						 * press-time drop was eating light real taps. The
+						 * documented crack ghosts (z:14-19, major:3-4) no
+						 * longer match this by design.
+						 */
+						if (ts->coord[t_id].z < 12 && ts->coord[t_id].major < 3) {
 							ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
 							break;
 						}
