@@ -1112,6 +1112,7 @@ static void location_detect(struct sec_ts_data *ts, char *loc, int x, int y)
 static void sec_ts_read_event(struct sec_ts_data *ts)
 {
 	int ret;
+	int i;
 	u8 t_id;
 	u8 event_id;
 	u8 left_event_count;
@@ -1463,6 +1464,36 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 						 * contact started. */
 						ts->coord[t_id].press_z = ts->coord[t_id].z;
 						ts->coord[t_id].press_major = ts->coord[t_id].major;
+
+						/* Crack lobe suppression: a second slot pressing while a
+						 * nearby slot is still active is the second lobe of one
+						 * physical contact split by the crack (lobes arrive
+						 * 0.1-0.3 ms apart, ~250 raw px away). Suppress the late
+						 * lobe entirely; its MOVE/RELEASE are discarded by the
+						 * pre_action == NONE guard. */
+						if (ts->coord[t_id].y >= SEC_TS_CRACK_BAND_Y_MIN &&
+								ts->coord[t_id].y <= SEC_TS_CRACK_BAND_Y_MAX) {
+							for (i = 0; i < MAX_SUPPORT_TOUCH_COUNT; i++) {
+								int dx, dy;
+
+								if (i == t_id)
+									continue;
+								if (ts->coord[i].action != SEC_TS_COORDINATE_ACTION_PRESS &&
+										ts->coord[i].action != SEC_TS_COORDINATE_ACTION_MOVE)
+									continue;
+								dx = (int)ts->coord[i].x - (int)ts->coord[t_id].x;
+								dy = (int)ts->coord[i].y - (int)ts->coord[t_id].y;
+								if (dx * dx + dy * dy <= SEC_TS_CRACK_LOBE_DIST2) {
+									input_info(true, &ts->client->dev,
+											"[CB] lobe suppress tID:%d near tID:%d\n",
+											t_id, i);
+									ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
+									break;
+								}
+							}
+							if (ts->coord[t_id].action == SEC_TS_COORDINATE_ACTION_NONE)
+								break;
+						}
 
 						/* Defer initial press by 1 frame to let centroid settle at true location */
 						ts->coord[t_id].pending_press = true;

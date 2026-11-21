@@ -125,6 +125,8 @@
  * never exceed them, real fingers do within a frame or two. */
 #define SEC_TS_CRACK_WEAK_Z		20
 #define SEC_TS_CRACK_WEAK_MAJOR		5
+/* measured lobe pair separation: (3550,3410)/(3640,3640) -> ~250 raw px */
+#define SEC_TS_CRACK_LOBE_DIST2		(300 * 300)
 
 #define SEC_TS_FW_HEADER_SIGN		0x53494654
 #define SEC_TS_FW_CHUNK_SIGN		0x53434654
