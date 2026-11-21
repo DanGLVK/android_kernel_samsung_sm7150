@@ -1372,6 +1372,30 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 						/* If user tapped and released within 1 frame before any MOVE */
 						if (ts->coord[t_id].pending_press) {
 							ts->coord[t_id].pending_press = false;
+
+							/* Crack band: the contact ended without ever reaching
+							 * a real strength -> oscillation lobe of the crack,
+							 * not a tap. Nothing was ever reported for it, so it
+							 * can be dropped silently; touch_count was never
+							 * incremented for it either. */
+							if (ts->coord[t_id].p_y >= SEC_TS_CRACK_BAND_Y_MIN &&
+									ts->coord[t_id].p_y <= SEC_TS_CRACK_BAND_Y_MAX &&
+									ts->coord[t_id].press_z < SEC_TS_CRACK_WEAK_Z &&
+									ts->coord[t_id].press_major < SEC_TS_CRACK_WEAK_MAJOR) {
+								input_info(true, &ts->client->dev,
+										"[CB] drop tID:%d pz:%d pmaj:%d x:%d y:%d\n",
+										t_id, ts->coord[t_id].press_z,
+										ts->coord[t_id].press_major,
+										ts->coord[t_id].p_x, ts->coord[t_id].p_y);
+								ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
+								ts->coord[t_id].mcount = 0;
+								ts->coord[t_id].palm_count = 0;
+								ts->coord[t_id].noise_level = 0;
+								ts->coord[t_id].max_strength = 0;
+								ts->coord[t_id].hover_id_num = 0;
+								break;
+							}
+
 							ts->touch_count++;
 							input_mt_slot(ts->input_dev, t_id);
 							input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, 1);
@@ -1433,16 +1457,12 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 						ts->coord[t_id].hover_id_num = 0;
 
 					} else if (ts->coord[t_id].action == SEC_TS_COORDINATE_ACTION_PRESS) {
-						/* Mitigation 1: drop only far-below-threshold pulses.
-						 * Widened from z<20 && major<5 to isolate whether the
-						 * press-time drop was eating light real taps. The
-						 * documented crack ghosts (z:14-19, major:3-4) no
-						 * longer match this by design.
-						 */
-						if (ts->coord[t_id].z < 12 && ts->coord[t_id].major < 3) {
-							ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
-							break;
-						}
+						/* Save frame-0 strength: it is the weakest frame of the
+						 * contact, and the release frame overwrites z with a
+						 * clamped-to-1 value, so nothing else remembers how the
+						 * contact started. */
+						ts->coord[t_id].press_z = ts->coord[t_id].z;
+						ts->coord[t_id].press_major = ts->coord[t_id].major;
 
 						/* Defer initial press by 1 frame to let centroid settle at true location */
 						ts->coord[t_id].pending_press = true;
@@ -1518,6 +1538,16 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 
 						/* Centroid Settle: Emit ACTION_DOWN at the true settled coordinates */
 						if (ts->coord[t_id].pending_press) {
+							/* Crack band: hold the contact until a frame proves it
+							 * real (z >= 20 || major >= 5). Oscillation lobes of the
+							 * crack stay weak for their whole life and are dropped
+							 * at release instead of here. */
+							if (ts->coord[t_id].p_y >= SEC_TS_CRACK_BAND_Y_MIN &&
+									ts->coord[t_id].p_y <= SEC_TS_CRACK_BAND_Y_MAX &&
+									ts->coord[t_id].z < SEC_TS_CRACK_WEAK_Z &&
+									ts->coord[t_id].major < SEC_TS_CRACK_WEAK_MAJOR)
+								break;
+
 							ts->coord[t_id].pending_press = false;
 							ts->touch_count++;
 							ts->all_finger_count++;

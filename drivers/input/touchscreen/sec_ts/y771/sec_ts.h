@@ -112,6 +112,20 @@
 #define SEC_TS_SELFTEST_REPORT_SIZE	80
 #define SEC_TS_PRESSURE_MAX		0x3f
 
+/*
+ * Cracked-digitizer band (y771): full-width horizontal stripe where the IC
+ * reports dual lobes above/below the crack line. Measured 2026-11-21 by
+ * swipe mapping: dead stripe y 3400-3639 raw, lobe zones 3320-3399 and
+ * 3640-3719. Inside this band weak oscillation contacts are held and only
+ * reported once a frame proves them real.
+ */
+#define SEC_TS_CRACK_BAND_Y_MIN		3300
+#define SEC_TS_CRACK_BAND_Y_MAX		3780
+/* A contact is weak while both stay below these; crack oscillation lobes
+ * never exceed them, real fingers do within a frame or two. */
+#define SEC_TS_CRACK_WEAK_Z		20
+#define SEC_TS_CRACK_WEAK_MAJOR		5
+
 #define SEC_TS_FW_HEADER_SIGN		0x53494654
 #define SEC_TS_FW_CHUNK_SIGN		0x53434654
 
@@ -710,6 +724,11 @@ struct sec_ts_coordinate {
 	u16 mcount;
 	u8 major;
 	u8 minor;
+	/* frame-0 copies of z/major: frame 0 is the weakest frame of a contact
+	 * and the release frame overwrites z (clamped to 1), so the values the
+	 * contact actually started with must be saved at press time */
+	u8 press_z;
+	u8 press_major;
 	bool palm;
 	int palm_count;
 	u8 left_event;
