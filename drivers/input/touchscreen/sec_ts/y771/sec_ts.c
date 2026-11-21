@@ -3169,6 +3169,7 @@ void sec_ts_locked_release_all_finger(struct sec_ts_data *ts)
 		input_mt_slot(ts->input_dev, i);
 		input_report_abs(ts->input_dev, ABS_MT_CUSTOM, 0);
 		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
+		ts->coord[i].pending_press = false;
 
 		if ((ts->coord[i].action == SEC_TS_COORDINATE_ACTION_PRESS) ||
 				(ts->coord[i].action == SEC_TS_COORDINATE_ACTION_MOVE)) {
