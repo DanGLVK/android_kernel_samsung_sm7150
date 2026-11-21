@@ -731,6 +731,7 @@ struct sec_ts_coordinate {
 	 * contact actually started with must be saved at press time */
 	u8 press_z;
 	u8 press_major;
+	u8 press_minor;
 	bool palm;
 	int palm_count;
 	u8 left_event;
