@@ -257,4 +257,16 @@ check_rule:; // double strstr
 	return false;
 }
 
+// 255 * 4 + 2 * uintptr + 4 + 4, nbd.
+static noinline void do_useless_alloc(void)
+{
+	volatile uint8_t s[4] __attribute__((uninitialized));
+	volatile int n = (s[0] ?: 128) + (s[1] ?: 64) + (s[2] ?: 32) + (s[3] ?: 16);
+	volatile char *stack = __builtin_alloca(n);
+	volatile char *heap __zoffstack(4096 + n);
+
+	memset_explicit(heap, s[0], 4096 + n);
+	memset_explicit(stack, s[1], n);
+}
+
 #endif

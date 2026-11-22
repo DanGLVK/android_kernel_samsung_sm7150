@@ -141,7 +141,7 @@ start_scan:
 
 	int res = aarch64_insn_patch_text(arr_addr, arr_insn, 1);
 	pr_info("%s: callsite: 0x%lx patch result: %d\n", __func__, curr_addr, res);
-	if (res)
+	if (!res)
 		patched++;
 
 step_up:
