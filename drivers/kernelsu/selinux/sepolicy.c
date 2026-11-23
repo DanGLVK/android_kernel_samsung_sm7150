@@ -31,6 +31,10 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
 static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct type_datum *tgt, struct class_datum *cls,
 				struct perm_datum *perm, int effect, bool invert);
 
+// selinux_hide: record allow edges so the app-visible access view reports
+// them as a stock policy would (see feature/selinux_hide.c)
+extern bool ksu_hide_edge_add(const char *s, const char *t, u16 cls, u32 pmask);
+
 static void add_xperm_rule_raw(struct policydb *db, struct type_datum *src, struct type_datum *tgt,
 				struct class_datum *cls, uint16_t low, uint16_t high, int effect, bool invert);
 static bool add_xperm_rule(struct policydb *db, const char *s, const char *t, const char *c, const char *range,
@@ -274,7 +278,10 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
 			return false;
 		}
 	}
-	return add_rule_raw(db, src, tgt, cls, perm, effect, invert);
+	bool added = add_rule_raw(db, src, tgt, cls, perm, effect, invert);
+	if (added && effect == AVTAB_ALLOWED && s && t && cls)
+		ksu_hide_edge_add(s, t, (u16)cls->value, perm ? (1U << (perm->value - 1)) : ~0U);
+	return added;
 }
 
 static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct type_datum *tgt, struct class_datum *cls,

@@ -22,7 +22,7 @@ void ksu_selinux_hide_exit();
 // called from security/selinux/ss/services.c (string_to_context_struct type
 // lookup); true => native unknown-type path for KSU-hidden contexts.
 // typdatum: the found type_datum (or NULL) - its tail-padding bit marks
-// driver-added types; type/len: the looked-up token (hide-list fallback).
+// sepol-path types.
 bool ksu_selinux_type_filter(const void *typdatum);
 
 /*
@@ -33,7 +33,7 @@ bool ksu_selinux_type_filter(const void *typdatum);
  * this only shapes the app-visible probe view. Edge = (src type, tgt
  * type, class) token names; matched exactly against the access query.
  */
-bool ksu_hide_edge_add(const char *s, const char *t, const char *c);
+bool ksu_hide_edge_add(const char *s, const char *t, u16 cls, u32 pmask);
 
 static int sepol_expected_argc(u32 cmd);
 

@@ -34,6 +34,103 @@
 static bool ksu_selinux_hide_enabled __read_mostly = true;
 
 /*
+ * Hidden allow rules: allow edges added through the KSU sepol path
+ * (driver rules, ksud patches, module sepolicy.rule) are recorded here;
+ * the /sys/fs/selinux/access probe interface then reports them as a
+ * stock policy would - denied. Enforcement (the internal avtab) is
+ * untouched; this only shapes the app-visible probe view. Work is
+ * identical for every access query, so there is no timing surface
+ * (Duck Detector DirtySepolicy probes).
+ */
+#define KSU_HIDDEN_EDGES_MAX 256
+struct ksu_hidden_edge {
+	char src[32];
+	char tgt[32];
+	u16 cls;
+	u32 pmask;
+};
+static struct ksu_hidden_edge ksu_hidden_edges[KSU_HIDDEN_EDGES_MAX];
+static unsigned int ksu_hidden_edges_count;
+static DEFINE_SPINLOCK(ksu_hidden_edges_lock);
+
+bool ksu_hide_edge_add(const char *s, const char *t, u16 cls, u32 pmask)
+{
+	unsigned long flags;
+	bool stored = false;
+
+	if (!s || !t || !cls || !pmask)
+		return false;
+
+	spin_lock_irqsave(&ksu_hidden_edges_lock, flags);
+	for (unsigned int i = 0; i < ksu_hidden_edges_count && !stored; i++) {
+		struct ksu_hidden_edge *e = &ksu_hidden_edges[i];
+		if (!strcmp(e->src, s) && !strcmp(e->tgt, t) && e->cls == cls && e->pmask == pmask)
+			stored = true; // already recorded
+	}
+	if (!stored && ksu_hidden_edges_count < KSU_HIDDEN_EDGES_MAX) {
+		struct ksu_hidden_edge *e = &ksu_hidden_edges[ksu_hidden_edges_count++];
+		strscpy(e->src, s, sizeof(e->src));
+		strscpy(e->tgt, t, sizeof(e->tgt));
+		e->cls = cls;
+		e->pmask = pmask;
+		stored = true;
+		pr_info("selinux_hide: hidden edge recorded: %s -> %s:%#x pmask %#x (%u total)\n", s, t, cls, pmask,
+			ksu_hidden_edges_count);
+	}
+	spin_unlock_irqrestore(&ksu_hidden_edges_lock, flags);
+
+	if (!stored)
+		pr_info_ratelimited("selinux_hide: hidden edge table full, %s -> %s stays visible\n", s, t);
+	return stored;
+}
+
+/*
+ * selinuxfs access queries carry the class as a NUMBER (%hu) - see
+ * sel_write_access() - so matching is (type token, type token, class
+ * value). Returns the recorded permission bits to clear from the
+ * response's allowed mask (0 = this edge is not hidden).
+ */
+u32 ksu_hide_edge_match(const char *s, const char *t, u16 cls)
+{
+	unsigned long flags;
+	u32 clear = 0;
+
+	spin_lock_irqsave(&ksu_hidden_edges_lock, flags);
+	for (unsigned int i = 0; i < ksu_hidden_edges_count; i++) {
+		struct ksu_hidden_edge *e = &ksu_hidden_edges[i];
+		if (!strcmp(e->src, s) && !strcmp(e->tgt, t) && e->cls == cls)
+			clear |= e->pmask;
+	}
+	spin_unlock_irqrestore(&ksu_hidden_edges_lock, flags);
+	return clear;
+}
+
+// "<scontext> <tcontext> <tclass>" -> the type token of each context
+static bool ksu_context_type_token(const char *ctx, char *out, size_t outsz)
+{
+	int field = 0;
+
+	while (*ctx) {
+		const char *start = ctx;
+		while (*ctx && *ctx != ':')
+			ctx++;
+		size_t n = ctx - start;
+		if (field == 2) {
+			if (n >= outsz)
+				n = outsz - 1;
+			memcpy(out, start, n);
+			out[n] = '\0';
+			return n != 0;
+		}
+		if (!*ctx)
+			return false;
+		ctx++;
+		field++;
+	}
+	return false;
+}
+
+/*
  * Type-lookup filter called from the native SELinux context parser
  * (security/selinux/ss/services.c, string_to_context_struct). Returning
  * true makes the parser take its unknown-type path, so a rejected KSU
@@ -96,6 +193,18 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	if (ino != SEL_CONTEXT && ino != SEL_ACCESS)
 		goto skip_destroy;
 
+	// capture the access query before orig overwrites the transaction
+	// buffer with the response
+	char kbuf[128];
+	size_t klen = 0;
+	if (ino == SEL_ACCESS) {
+		klen = (size < 128) ? size : 127;
+		if (!!copy_from_user(kbuf, buf, klen))
+			klen = 0;
+		else
+			kbuf[klen] = '\0';
+	}
+
 	ssize_t ret = selinux_transaction_write_fn(file, buf, size, pos);
 	if (!(ret > 0))
 		return ret;
@@ -111,6 +220,41 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	uint32_t avd_allowed, ff, avd_auditallow, avd_auditdeny, avd_seqno, avd_flags;
 	if (sscanf(ar->data, "%x %x %x %x %u %x", &avd_allowed, &ff, &avd_auditallow, &avd_auditdeny, &avd_seqno, &avd_flags) != 6)
 		return ret;
+
+	// hidden allow rules: the app-visible access view reports them as a
+	// stock policy would - denied. Query format (sel_write_access):
+	// "<scontext> <tcontext> <tclass-number>"
+	if (klen) {
+		char *save = kbuf;
+		char *tok[3] = { nullptr, nullptr, nullptr };
+		int ntok = 0;
+
+		while (ntok < 3 && *save) {
+			while (*save == ' ' || *save == '\n' || *save == '\t' || *save == '\r')
+				save++;
+			if (!*save)
+				break;
+			tok[ntok++] = save;
+			while (*save && *save != ' ' && *save != '\n' && *save != '\t' && *save != '\r')
+				save++;
+			if (*save)
+				*save++ = '\0';
+		}
+
+		u16 qcls = 0;
+		if (ntok == 3 && !kstrtou16(tok[2], 10, &qcls)) {
+			char s_type[32], t_type[32];
+			if (ksu_context_type_token(tok[0], s_type, sizeof(s_type)) &&
+			    ksu_context_type_token(tok[1], t_type, sizeof(t_type))) {
+				u32 clear = ksu_hide_edge_match(s_type, t_type, qcls);
+				if (clear) {
+					pr_info("selinux_hide: hidden edge matched: %s -> %s cls %u, clearing %#x\n",
+						s_type, t_type, qcls, clear);
+					avd_allowed &= ~clear;
+				}
+			}
+		}
+	}
 
 	if (IS_ENABLED(CONFIG_KSU_DEBUG))
 		pr_info("ar->data: before: %s \n", ar->data);

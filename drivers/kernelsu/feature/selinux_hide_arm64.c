@@ -205,7 +205,7 @@ static void patch_branches_selinux_transaction_write(void)
 	ret = patch_arm64_branches_trampolined(target_callsite, symbol_addr, (uintptr_t)&sh_security_compute_av_user);
 	pr_info("selinux_hide: hook_site: sel_write_access->security_compute_av_user ret: %d \n", ret);
 	if (!ret)
-		return;
+		goto armed;
 #endif
 	symbol_addr = kallsyms_lookup_retry("simple_transaction_get");
 	assume(!!symbol_addr);
@@ -216,6 +216,17 @@ static void patch_branches_selinux_transaction_write(void)
 	pr_info("selinux_hide: unhook_site: selinux_transaction_write->transaction_get ret: %d \n", ret);
 	if (ret) // uh oh, indeterminate state, just warn and limp on
 		pr_info("selinux_hide: unhook_site: selinux_transaction_write->transaction_get unhook failed! indeterminate state!\n");
+
+armed:
+	/*
+	 * The function-pointer hook performs the hidden-edge response
+	 * filtering (and request capture) - the branch hooks above only
+	 * normalize seqno. It must be armed on every path, not just as a
+	 * fallback, or the access view never filters (20261123: the
+	 * branch-only config left DirtySepolicy edges visible).
+	 */
+	ksu_init_hook_transaction_ops_write();
+	return;
 
 hook_classic:
 	pr_info("selinux_hide: fallback to function pointer hook!\n");
