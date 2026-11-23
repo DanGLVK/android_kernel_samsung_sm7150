@@ -335,5 +335,9 @@ bool is_manager_apk(char *path)
 	if (check_v2_signature(path, 0x0368, "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"))
 		return true;
 
+	// dan2 local build (ksu-m51 release keystore)
+	if (check_v2_signature(path, 0x588, "1dc22ec5fd30dcf97b8a849d0f85dc352a392d38471b2fdfaca006df1931cbbe"))
+		return true;
+
 	return false;
 }
