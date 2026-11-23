@@ -79,39 +79,10 @@ hook_classic:
 
 static char *sh_simple_transaction_get(struct file *file, const char __user *buf, size_t size)
 {
-	if (unlikely(!ksu_selinux_hide_enabled))
-		goto skip_destroy;
-
-	if (!ksu_is_seccomp_enabled())
-		goto skip_destroy;
-
-	if (current_uid().val < 10000)
-		goto skip_destroy;
-
-#define SEL_CONTEXT 5
-#define SEL_ACCESS 6
-	ino_t ino = file_inode(file)->i_ino;
-	if (ino != SEL_CONTEXT && ino != SEL_ACCESS)
-		goto skip_destroy;
-
-	// two cachelines
-	char kbuf[128];
-	size_t len = (size < 128) ? size : 127;
-
-	if (!!copy_from_user(kbuf, buf, len))
-		goto skip_destroy;
-
-	kbuf[len] = '\0';
-	if (ksu_should_destroy_context(kbuf, len)) {
-		pr_info("selinux_hide: simple_transaction_get: destroy: %s \n", kbuf);
-		// buf = (const char __user *)current->mm->start_stack;
-		// context: https://github.com/eltavine/Duck-Detector-Refactoring/pull/451
-		// it used to be that we make everyone go and proceed, now it might be too fast ;)
-		do_useless_alloc();
-		return -EINVAL;
-	}
-
-skip_destroy:;
+	// Context filtering now happens in the native parser
+	// (string_to_context_struct type lookup via ksu_selinux_type_filter);
+	// this stays a passthrough so the selinuxfs access seqno spoof and
+	// stock timing/audit behavior are preserved.
 	return simple_transaction_get(file, buf, size);
 }
 

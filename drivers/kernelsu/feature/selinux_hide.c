@@ -33,90 +33,43 @@
 // enabled by default
 static bool ksu_selinux_hide_enabled __read_mostly = true;
 
-// selinux_setprocattr handler
-static __always_inline int ksu_hide_setprocattr_inline(const char *name, void *value, size_t size)
+/*
+ * Type-lookup filter called from the native SELinux context parser
+ * (security/selinux/ss/services.c, string_to_context_struct). Returning
+ * true makes the parser take its unknown-type path, so a rejected KSU
+ * context is indistinguishable from a truly-invalid one: identical code,
+ * timing and audit. Replaces the old string-corruption / injected-delay
+ * approach, which the Duck Detector context-timing probes measure
+ * (eltavine/Duck-Detector-Refactoring 693400fb, 9a8ee5d1, ba8ea3c4;
+ * design ported from tiann/KernelSU@1a73bd067).
+ */
+bool ksu_selinux_type_filter(const char *type, size_t len)
 {
 	if (unlikely(!ksu_selinux_hide_enabled))
-		return 0;
+		return false;
 
 	// only hook when seccomp is enabled
 	if (!ksu_is_seccomp_enabled())
-		return 0;
+		return false;
 
 	// only appuid
 	if (current_uid().val < 10000)
-		return 0;
+		return false;
 
-	if (!size)
-		return 0;
+	if (!type || !len)
+		return false;
 
-	if (!name)
-		return 0;
+	return ksu_should_destroy_context((char *)type, len);
+}
 
-	constexpr char c[] = "current";
-	if (!!memcmp_inline(name, c, sizeof(c)))
-		return 0;
-
-	char *str = (char *)value;
-	if (!str || !str[0])
-		return 0;
-
-	if (!ksu_should_destroy_context(str, size))
-		return 0;
-	
-	pr_info("selinux_hide: setprocattr: destroy: %.*s\n", size, str);
-	str[1] = ';';
-
+// selinux_setprocattr handler
+static __always_inline int ksu_hide_setprocattr_inline(const char *name, void *value, size_t size)
+{
 	return 0;
 }
 
 static __always_inline int ksu_hide_setxattr_inline(const char *name, void *value, size_t size)
 {
-	if (unlikely(!ksu_selinux_hide_enabled))
-		return 0;
-
-	// only hook when seccomp is enabled
-	if (!ksu_is_seccomp_enabled())
-		return 0;
-
-	// only appuid
-	if (current_uid().val < 10000)
-		return 0;
-
-	if (!size)
-		return 0;
-
-	if (!name)
-		return 0;
-
-//	pr_info("%s: name: %s value: %s sz: %u \n", __func__, name, (char *)value, size);
-	constexpr char c[] = "security.selinux";
-	if (!!memcmp_inline(name, c, sizeof(c)))
-		return 0;
-
-	char *str = (char *)value;
-	if (!str || !str[0])
-		return 0;
-
-	if (!ksu_should_destroy_context(str, size))
-		return 0;
-
- // this is wrong, this just fucks up ratelimit, rethink later, also better to catch in userspace
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 5, 0) && defined(CONFIG_AUDIT)
-	for (int i = 0; i < 16; i++) {
-		struct audit_buffer *ab = audit_log_start(audit_context(), GFP_ATOMIC, AUDIT_SELINUX_ERR);
-		if (!i) {
-			audit_log_format(ab, "op=setxattr invalid_context=");
-			audit_log_n_untrustedstring(ab, str, size);
-		} else
-			audit_log_format(ab, "");
-		audit_log_end(ab);
-	}
-#endif
-	// destroy
-	pr_info("selinux_hide: inode_setxattr: destroy: %.*s\n", size, str);
-	str[1] = ';';
-
 	return 0;
 }
 
@@ -138,22 +91,6 @@ static __nocfi ssize_t ksu_selinux_transaction_write(struct file *file, const ch
 	ino_t ino = file_inode(file)->i_ino;
 	if (ino != SEL_CONTEXT && ino != SEL_ACCESS)
 		goto skip_destroy;
-
-	// two cachelines
-	char kbuf[128];
-	size_t len = (size < 128) ? size : 127;
-
-	if (!!copy_from_user(kbuf, buf, len))
-		goto skip_destroy;
-
-	kbuf[len] = '\0';
-	if (ksu_should_destroy_context(kbuf, len)) {
-		pr_info("selinux_hide: selinux_transaction_write: destroy: %s \n", kbuf);
-		// buf = (const char __user *)current->mm->start_stack;
-		// context: https://github.com/eltavine/Duck-Detector-Refactoring/pull/451
-		do_useless_alloc();
-		return -EINVAL;
-	}
 
 	ssize_t ret = selinux_transaction_write_fn(file, buf, size, pos);
 	if (!(ret > 0))

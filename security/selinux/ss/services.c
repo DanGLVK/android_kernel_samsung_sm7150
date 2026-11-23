@@ -43,6 +43,17 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/spinlock.h>
+
+#ifdef CONFIG_KSU
+/*
+ * KernelSU: types hidden by the KSU driver must take the native
+ * unknown-type path in string_to_context_struct(), so a rejected KSU
+ * context is indistinguishable from a truly-invalid one (same code,
+ * timing and audit). Decision logic lives in drivers/kernelsu; ported
+ * from tiann/KernelSU@1a73bd067 for the in-tree build.
+ */
+extern bool ksu_selinux_type_filter(const char *type, size_t len);
+#endif
 #include <linux/rcupdate.h>
 #include <linux/errno.h>
 #include <linux/in.h>
@@ -1444,6 +1455,10 @@ static int string_to_context_struct(struct policydb *pol,
 	*p++ = 0;
 
 	typdatum = hashtab_search(pol->p_types.table, scontextp);
+#ifdef CONFIG_KSU
+	if (ksu_selinux_type_filter(scontextp, strlen(scontextp)))
+		typdatum = NULL;	/* native unknown-type path */
+#endif
 	if (!typdatum || typdatum->attribute)
 		goto out;
 
