@@ -758,6 +758,21 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 		return false;
 	}
 
+	/*
+	 * Types created through the KSU sepol path (driver rules, ksud and
+	 * module policy patches) are invisible to userspace string->context
+	 * conversions: ksu_selinux_type_filter() (native parser) reads this
+	 * bit from type_datum tail padding (4.14 layout: primary@8,
+	 * attribute@9, pad@10-11; padding is never serialized by
+	 * policydb_write, so raw policy dumps stay clean). Attributes are
+	 * skipped - they cannot appear in contexts anyway. Without this,
+	 * module-added types (xposed_data, adbroot, ...) validate against
+	 * the live policy and are flagged by the Duck Detector context
+	 * oracle and DirtySepolicy probes.
+	 */
+	if (!type->attribute)
+		((unsigned char *)type)[10] |= 0x01;
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0) || defined(KSU_TYPE_VAL_TO_STRUCT)
 	struct ebitmap *new_type_attr_map_array =
 		ksu_kvrealloc(db->type_attr_map_array,

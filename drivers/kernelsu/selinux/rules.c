@@ -87,50 +87,28 @@ static noinline u32 ksym_get_latest_granting_inc(void)
 
 #endif // < 5.10
 
-// Mark a driver-owned type hidden in type_datum tail padding
-// (4.14: value@0, bounds@4, primary@8, attribute@9, pad@10-11).
-// The bit is read by ksu_selinux_type_filter() from the native parser
-// (security/selinux/ss/services.c) and is never serialized by
-// policydb_write, so raw policy dumps stay clean.
-static void ksu_mark_type_hidden(struct policydb *db, const char *name)
-{
-	struct type_datum *type = hashtab_search(db->p_types.table, name);
-
-	if (type) {
-		unsigned char *bytes = (unsigned char *)type;
-		bytes[10] |= 0x01;
-	}
-}
-
 static int apply_kernelsu_rules_fn(void *ptr)
 {
 	struct policydb *db = (struct policydb *)ptr;
 
 	/*
-	 * Types the driver adds itself must be invisible to userspace
-	 * string->context conversions: mark them in type_datum tail padding
-	 * (4.14 layout: primary@8, attribute@9, pad@10-11; padding is never
-	 * serialized by policydb_write) so string_to_context_struct() takes
-	 * the native unknown-type path. Same design as
-	 * tiann/KernelSU@1a73bd067; without this, u:r:ksu:s0 and
-	 * u:object_r:ksu_file:s0 validate against the live policy and the
-	 * Duck Detector context oracle/timing probes flag them
-	 * (eltavine/Duck-Detector-Refactoring 693400fb, 9a8ee5d1, ba8ea3c4).
-	 * Deliberately NOT marked: types added via sepol commands (module
-	 * sepolicy.rule / ksud policy patches) - those must stay resolvable.
+	 * Types created here (and everything else added through the KSU
+	 * sepol path) are marked hidden inside add_type() - see sepolicy.c.
+	 * That makes u:r:ksu:s0 / u:object_r:ksu_file:s0 - and module types
+	 * like xposed_data - take the native unknown-type path in the
+	 * parser (Duck Detector timing/oracle resistant, per
+	 * tiann/KernelSU@1a73bd067).
 	 */
 	ksu_type(db, KERNEL_SU_DOMAIN, "domain");
 	ksu_permissive(db, KERNEL_SU_DOMAIN);
 	ksu_typeattribute(db, KERNEL_SU_DOMAIN, "mlstrustedsubject");
 	ksu_typeattribute(db, KERNEL_SU_DOMAIN, "netdomain");
 	ksu_typeattribute(db, KERNEL_SU_DOMAIN, "bluetoothdomain");
-	ksu_mark_type_hidden(db, KERNEL_SU_DOMAIN);
 
 	// Create unconstrained file type
 	ksu_type(db, KERNEL_SU_FILE, "file_type");
 	ksu_typeattribute(db, KERNEL_SU_FILE, "mlstrustedobject");
 	ksu_allow(db, "domain", KERNEL_SU_FILE, ALL, ALL);
-	ksu_mark_type_hidden(db, KERNEL_SU_FILE);
 
 	// allow all!
 	ksu_allow(db, KERNEL_SU_DOMAIN, ALL, ALL, ALL);

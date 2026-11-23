@@ -52,7 +52,7 @@
  * timing and audit). Decision logic lives in drivers/kernelsu; ported
  * from tiann/KernelSU@1a73bd067 for the in-tree build.
  */
-extern bool ksu_selinux_type_filter(const void *typdatum, const char *type, size_t len);
+extern bool ksu_selinux_type_filter(const void *typdatum);
 #endif
 #include <linux/rcupdate.h>
 #include <linux/errno.h>
@@ -1456,7 +1456,7 @@ static int string_to_context_struct(struct policydb *pol,
 
 	typdatum = hashtab_search(pol->p_types.table, scontextp);
 #ifdef CONFIG_KSU
-	if (ksu_selinux_type_filter(typdatum, scontextp, strlen(scontextp)))
+	if (ksu_selinux_type_filter(typdatum))
 		typdatum = NULL;	/* native unknown-type path */
 #endif
 	if (!typdatum || typdatum->attribute)

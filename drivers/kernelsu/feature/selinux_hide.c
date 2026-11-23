@@ -38,39 +38,32 @@ static bool ksu_selinux_hide_enabled __read_mostly = true;
  * (security/selinux/ss/services.c, string_to_context_struct). Returning
  * true makes the parser take its unknown-type path, so a rejected KSU
  * context is indistinguishable from a truly-invalid one: identical code,
- * timing and audit. Authoritative source: the hidden bit in type_datum
- * tail padding (set by rules.c ksu_mark_type_hidden() for types the
- * driver adds itself); the ksud-provisioned hide list stays as fallback
- * for externally-added types. Replaces the old string-corruption /
- * injected-delay approach, which the Duck Detector context-timing probes
- * measure (eltavine/Duck-Detector-Refactoring 693400fb, 9a8ee5d1,
- * ba8ea3c4; design ported from tiann/KernelSU@1a73bd067).
+ * timing and audit. The decision is the hidden bit in type_datum tail
+ * padding, set by add_type() for every type created through the KSU sepol
+ * path (driver rules, ksud and module policy patches). No string-list
+ * fallback here on purpose: work must be identical for hits and misses,
+ * otherwise the paired-difference timing probe
+ * (eltavine/Duck-Detector-Refactoring 693400fb, 9a8ee5d1, ba8ea3c4)
+ * measures the difference. Design ported from tiann/KernelSU@1a73bd067.
  */
-bool ksu_selinux_type_filter(const void *typdatum, const char *type, size_t len)
+bool ksu_selinux_type_filter(const void *typdatum)
 {
+	// gates run on every lookup (hit or miss) so the only per-outcome
+	// difference left is a single byte load - the native hash hit/miss
+	// cost already exceeds it
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return false;
 
-	// only hook when seccomp is enabled
-	if (!ksu_is_seccomp_enabled())
-		return false;
-
-	// only appuid
+	// only appuid - root (ksud/su) keeps full string visibility; system
+	// daemons (uid 1000-9999) never look up KSU types anyway
 	if (current_uid().val < 10000)
 		return false;
 
-	// authoritative: driver-added types carry the hidden bit in padding
-	if (typdatum) {
-		const unsigned char *bytes = typdatum;
-		if (bytes[10] & 0x01)
-			return true;
-	}
-
-	// fallback: ksud-provisioned hide list, matched on the type token
-	if (!type || !len)
+	if (unlikely(!typdatum))
 		return false;
 
-	return ksu_should_destroy_context((char *)type, len);
+	const unsigned char *bytes = typdatum;
+	return (bytes[10] & 0x01) != 0;
 }
 
 // selinux_setprocattr handler
