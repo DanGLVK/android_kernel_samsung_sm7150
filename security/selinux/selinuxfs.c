@@ -37,13 +37,6 @@
 
 #include "flask.h"
 #include "avc.h"
-
-#ifdef CONFIG_KSU
-struct page;
-extern struct page *ksu_selinux_status_page_for_current(void);
-extern void ksu_selinux_access_filter(struct av_decision *avd, const char *scon,
-				      const char *tcon, u16 tclass);
-#endif
 #include "avc_ss.h"
 #include "security.h"
 #include "objsec.h"
@@ -231,16 +224,6 @@ static int sel_open_handle_status(struct inode *inode, struct file *filp)
 
 	if (!status)
 		return -ENOMEM;
-
-#ifdef CONFIG_KSU
-	{
-		// app-uid tasks get a frozen status page (enforcing=1,
-		// counters zeroed) - see drivers/kernelsu feature/selinux_hide.c
-		struct page *ksu_page = ksu_selinux_status_page_for_current();
-		if (ksu_page)
-			status = ksu_page;
-	}
-#endif
 
 	filp->private_data = status;
 
@@ -881,12 +864,6 @@ static ssize_t sel_write_access(struct file *file, char *buf, size_t size)
 		goto out;
 
 	security_compute_av_user(state, ssid, tsid, tclass, &avd);
-
-#ifdef CONFIG_KSU
-	// shape the app-visible access view: seqno spoof + hidden allow edges
-	// reported denied (drivers/kernelsu feature/selinux_hide.c)
-	ksu_selinux_access_filter(&avd, scon, tcon, tclass);
-#endif
 
 	length = scnprintf(buf, SIMPLE_TRANSACTION_LIMIT,
 			  "%x %x %x %x %u %x",
