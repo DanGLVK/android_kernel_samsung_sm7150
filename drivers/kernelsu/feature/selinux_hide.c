@@ -38,12 +38,15 @@ static bool ksu_selinux_hide_enabled __read_mostly = true;
  * (security/selinux/ss/services.c, string_to_context_struct). Returning
  * true makes the parser take its unknown-type path, so a rejected KSU
  * context is indistinguishable from a truly-invalid one: identical code,
- * timing and audit. Replaces the old string-corruption / injected-delay
- * approach, which the Duck Detector context-timing probes measure
- * (eltavine/Duck-Detector-Refactoring 693400fb, 9a8ee5d1, ba8ea3c4;
- * design ported from tiann/KernelSU@1a73bd067).
+ * timing and audit. Authoritative source: the hidden bit in type_datum
+ * tail padding (set by rules.c ksu_mark_type_hidden() for types the
+ * driver adds itself); the ksud-provisioned hide list stays as fallback
+ * for externally-added types. Replaces the old string-corruption /
+ * injected-delay approach, which the Duck Detector context-timing probes
+ * measure (eltavine/Duck-Detector-Refactoring 693400fb, 9a8ee5d1,
+ * ba8ea3c4; design ported from tiann/KernelSU@1a73bd067).
  */
-bool ksu_selinux_type_filter(const char *type, size_t len)
+bool ksu_selinux_type_filter(const void *typdatum, const char *type, size_t len)
 {
 	if (unlikely(!ksu_selinux_hide_enabled))
 		return false;
@@ -56,6 +59,14 @@ bool ksu_selinux_type_filter(const char *type, size_t len)
 	if (current_uid().val < 10000)
 		return false;
 
+	// authoritative: driver-added types carry the hidden bit in padding
+	if (typdatum) {
+		const unsigned char *bytes = typdatum;
+		if (bytes[10] & 0x01)
+			return true;
+	}
+
+	// fallback: ksud-provisioned hide list, matched on the type token
 	if (!type || !len)
 		return false;
 

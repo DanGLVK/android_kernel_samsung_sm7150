@@ -20,8 +20,10 @@ void ksu_selinux_hide_init();
 void ksu_selinux_hide_exit();
 
 // called from security/selinux/ss/services.c (string_to_context_struct type
-// lookup); true => native unknown-type path for KSU-hidden contexts
-bool ksu_selinux_type_filter(const char *type, size_t len);
+// lookup); true => native unknown-type path for KSU-hidden contexts.
+// typdatum: the found type_datum (or NULL) - its tail-padding bit marks
+// driver-added types; type/len: the looked-up token (hide-list fallback).
+bool ksu_selinux_type_filter(const void *typdatum, const char *type, size_t len);
 
 static int sepol_expected_argc(u32 cmd);
 
