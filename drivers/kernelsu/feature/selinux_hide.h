@@ -25,6 +25,16 @@ void ksu_selinux_hide_exit();
 // driver-added types; type/len: the looked-up token (hide-list fallback).
 bool ksu_selinux_type_filter(const void *typdatum);
 
+/*
+ * Hidden-edge table: allow rules added through the KSU sepol path
+ * (driver rules, ksud patches, module sepolicy.rule) are recorded so the
+ * /sys/fs/selinux/access probe interface reports them as they would
+ * answer on a stock policy (denied). Enforcement itself is untouched -
+ * this only shapes the app-visible probe view. Edge = (src type, tgt
+ * type, class) token names; matched exactly against the access query.
+ */
+bool ksu_hide_edge_add(const char *s, const char *t, const char *c);
+
 static int sepol_expected_argc(u32 cmd);
 
 // flex array

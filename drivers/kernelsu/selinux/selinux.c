@@ -30,7 +30,24 @@ static int transive_to_domain(const char *domain, struct cred *cred, bool clear_
 		pr_err("tsec == NULL!\n");
 		return -1;
 	}
-	error = security_secctx_to_secid(domain, strlen(domain), &sid);
+
+	/*
+	 * Resolve the domain SID as the driver, not as the requesting app:
+	 * driver-added types are hidden from app-context string->context
+	 * conversions (ksu_selinux_type_filter), so parsing u:r:ksu:s0 (or a
+	 * profile domain) while current is still the escalating app would
+	 * fail with -EINVAL and break su grants. override_creds(ksu_cred)
+	 * makes the parse a driver-internal operation; real app probes keep
+	 * taking the filtered path.
+	 */
+	{
+		const struct cred *old_cred = NULL;
+		if (ksu_cred)
+			old_cred = override_creds(ksu_cred);
+		error = security_secctx_to_secid(domain, strlen(domain), &sid);
+		if (old_cred)
+			revert_creds(old_cred);
+	}
 	if (error) {
 		pr_info("security_secctx_to_secid %s -> sid: %d, error: %d\n", domain,
 				sid, error);
