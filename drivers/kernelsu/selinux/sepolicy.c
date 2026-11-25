@@ -85,6 +85,65 @@ static bool add_typeattribute(struct policydb *db, const char *type, const char 
 
 #define avtab_for_each(avtab, cur) ksu_hash_for_each(avtab.htable, avtab.nslot, cur)
 
+static inline bool ksu_type_is_hidden(const struct type_datum *t)
+{
+	return t && !t->attribute && (((const unsigned char *)t)[10] & 0x01);
+}
+
+static inline struct ebitmap *ksu_type_attr_map(struct policydb *db, u32 type_val)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) || defined(KSU_TYPE_VAL_TO_STRUCT) || defined(KSU_TYPE_VAL_TO_STRUCT_ARRAY)
+	return &db->type_attr_map_array[type_val - 1];
+#elif defined(CONFIG_IS_HW_HISI)
+	return &db->type_attr_map[type_val - 1];
+#else
+	return flex_array_get(db->type_attr_map_array, type_val - 1);
+#endif
+}
+
+static void ksu_record_hidden_edge(struct policydb *db, struct type_datum *src,
+				   struct type_datum *tgt, const char *s,
+				   const char *t, u16 cls, u32 pmask)
+{
+	struct type_datum *attr;
+	struct hashtab_node *node;
+	unsigned int count = 0;
+
+	/* Hidden types are already rejected by ksu_selinux_type_filter(). */
+	if (ksu_type_is_hidden(src) || ksu_type_is_hidden(tgt))
+		return;
+
+	if (!src->attribute && !tgt->attribute) {
+		ksu_hide_edge_add(s, t, cls, pmask);
+		return;
+	}
+
+	if (src->attribute && tgt->attribute)
+		return;
+
+	const char *names[64];
+
+	attr = src->attribute ? src : tgt;
+	ksu_hashtab_for_each(db->p_types.table, node) {
+		struct type_datum *td = node->datum;
+		struct ebitmap *map;
+
+		if (!td || td->attribute || ksu_type_is_hidden(td))
+			continue;
+		map = ksu_type_attr_map(db, td->value);
+		if (map && ebitmap_get_bit(map, attr->value - 1)) {
+			if (count >= ARRAY_SIZE(names))
+				return; /* avoid starving concrete rules with broad attrs */
+			names[count++] = node->key;
+		}
+	}
+
+	for (unsigned int idx = 0; idx < count; idx++) {
+		ksu_hide_edge_add(src->attribute ? names[idx] : s,
+				  tgt->attribute ? names[idx] : t, cls, pmask);
+	}
+}
+
 static struct avtab_node *get_avtab_node(struct policydb *db,
 					 struct avtab_key *key,
 					 struct avtab_extended_perms *xperms)
@@ -279,8 +338,9 @@ static bool add_rule(struct policydb *db, const char *s, const char *t, const ch
 		}
 	}
 	bool added = add_rule_raw(db, src, tgt, cls, perm, effect, invert);
-	if (added && effect == AVTAB_ALLOWED && s && t && cls)
-		ksu_hide_edge_add(s, t, (u16)cls->value, perm ? (1U << (perm->value - 1)) : ~0U);
+	if (added && effect == AVTAB_ALLOWED && src && tgt && cls)
+		ksu_record_hidden_edge(db, src, tgt, s, t, (u16)cls->value,
+				       perm ? (1U << (perm->value - 1)) : ~0U);
 	return added;
 }
 
