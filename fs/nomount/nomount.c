@@ -178,10 +178,12 @@ static void nm_refresh_binding(struct inode *inode, const struct path *path)
 {
     struct nm_inode_info *info = READ_ONCE(inode->i_private);
     struct dentry *old;
-    if (!info || !path->dentry || (old = READ_ONCE(info->r_path.dentry)) == path->dentry) return;
-    path_get(path);
+    if (!info || !path->dentry || path->mnt != info->r_path.mnt ||
+        (old = READ_ONCE(info->r_path.dentry)) == path->dentry)
+        return;
+    dget(path->dentry);
     if (cmpxchg(&info->r_path.dentry, old, path->dentry) == old) dput(old);
-    else path_put(path);
+    else dput(path->dentry);
 }
 
 static void nm_dir_rcu_free(struct rcu_head *head)
