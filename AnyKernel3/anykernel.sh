@@ -46,6 +46,11 @@ oneui=$(file_getprop /system/build.prop ro.build.version.oneui);
 
 patch_cmdline "android.is_aosp" "";
 
+# local: cheap wins from the kurtnettle/sixteen dts audit, applied to the
+# boot cmdline instead of chosen/bootargs so the bootloader cannot drop them.
+patch_cmdline "noirqdebug" "noirqdebug";
+patch_cmdline "rcupdate.rcu_normal_after_boot" "rcupdate.rcu_normal_after_boot=1";
+
 if [ "$android" -lt 34 ]; then
    ui_print "";
    ui_print "Android 13 detected!";
