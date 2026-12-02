@@ -416,12 +416,10 @@ static void nm_refresh_binding(struct inode *inode, const struct path *path)
 {
     struct nm_inode_info *info = READ_ONCE(inode->i_private);
     struct dentry *old;
-    if (!info || !path->dentry || path->mnt != info->r_path.mnt ||
-        (old = READ_ONCE(info->r_path.dentry)) == path->dentry)
-        return;
-    dget(path->dentry);
+    if (!info || !path->dentry || (old = READ_ONCE(info->r_path.dentry)) == path->dentry) return;
+    path_get(path);
     if (cmpxchg(&info->r_path.dentry, old, path->dentry) == old) dput(old);
-    else dput(path->dentry);
+    else path_put(path);
 }
 
 /** Rule materialization **/
@@ -878,7 +876,7 @@ static ssize_t nm_read_iter(struct kiocb *iocb, struct iov_iter *to)
     struct file *file = iocb->ki_filp;
     struct file *real_file = file->private_data;
     ssize_t ret;
-    
+
     if (!real_file) {
         if (unlikely(iocb->ki_flags & IOCB_DIRECT)) return -EINVAL;
         return generic_file_read_iter(iocb, to);
@@ -936,44 +934,19 @@ static int nm_mmap_prepare(struct vm_area_desc *desc)
 }
 #endif
 
-static struct file *nm_open_ro_fallback(struct file *file)
-{
-    struct nm_inode_info *info = READ_ONCE(file_inode(file)->i_private);
-    if (!info || !info->r_path.dentry) return ERR_PTR(-EINVAL);
-    return dentry_open(&info->r_path, O_RDONLY, file->f_cred);
-}
-
 static long nm_unlocked_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-    struct file *real_file = file->private_data, *tmp = NULL;
-    long ret = -ENOTTY;
-
-    if (!real_file) {
-        tmp = nm_open_ro_fallback(file);
-        if (IS_ERR(tmp)) return -ENOTTY;
-        real_file = tmp;
-    }
-    if (real_file->f_op->unlocked_ioctl)
-        ret = real_file->f_op->unlocked_ioctl(real_file, cmd, arg);
-    if (tmp) fput(tmp);
-    return ret;
+    struct file *real_file = file->private_data;
+    if (!real_file || !real_file->f_op->unlocked_ioctl) return -ENOTTY;
+    return real_file->f_op->unlocked_ioctl(real_file, cmd, arg);
 }
 
 #ifdef CONFIG_COMPAT
 static long nm_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-    struct file *real_file = file->private_data, *tmp = NULL;
-    long ret = -ENOTTY;
-
-    if (!real_file) {
-        tmp = nm_open_ro_fallback(file);
-        if (IS_ERR(tmp)) return -ENOTTY;
-        real_file = tmp;
-    }
-    if (real_file->f_op->compat_ioctl)
-        ret = real_file->f_op->compat_ioctl(real_file, cmd, arg);
-    if (tmp) fput(tmp);
-    return ret;
+    struct file *real_file = file->private_data;
+    if (!real_file || !real_file->f_op->compat_ioctl) return -ENOTTY;
+    return real_file->f_op->compat_ioctl(real_file, cmd, arg);
 }
 #endif
 
@@ -984,7 +957,9 @@ static ssize_t nm_splice_read(struct file *in, loff_t *ppos, struct pipe_inode_i
     ssize_t ret = -EINVAL;
 
     if (!real_file) {
-        tmp = nm_open_ro_fallback(in);
+        struct nm_inode_info *info = READ_ONCE(file_inode(in)->i_private);
+        if (!info || !info->r_path.dentry) return -EINVAL;
+        tmp = dentry_open(&info->r_path, O_RDONLY, in->f_cred);
         if (IS_ERR(tmp)) return PTR_ERR(tmp);
         real_file = tmp;
     }
@@ -998,24 +973,16 @@ static ssize_t nm_splice_write(struct pipe_inode_info *pipe, struct file *out,
                                loff_t *ppos, size_t len, unsigned int flags)
 {
     struct file *real_file = out->private_data;
-    if (!real_file || !real_file->f_op->splice_write) return -EINVAL;
+    if (!real_file) return 0;
+    if (!real_file->f_op->splice_write) return -EINVAL;
     return real_file->f_op->splice_write(pipe, real_file, ppos, len, flags);
 }
 
 static int nm_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
-    struct file *real_file = file->private_data, *tmp = NULL;
-    int ret = -EINVAL;
-
-    if (!real_file) {
-        tmp = nm_open_ro_fallback(file);
-        if (IS_ERR(tmp)) return PTR_ERR(tmp);
-        real_file = tmp;
-    }
-    if (real_file->f_op->fsync)
-        ret = real_file->f_op->fsync(real_file, start, end, datasync);
-    if (tmp) fput(tmp);
-    return ret;
+    struct file *real_file = file->private_data;
+    if (!real_file || !real_file->f_op->fsync) return -EINVAL;
+    return real_file->f_op->fsync(real_file, start, end, datasync);
 }
 
 /** Inode operations **/
@@ -1768,8 +1735,8 @@ static void nm_resolve_anchor_locked(struct nm_leaf *leaf)
     }
 
     leaf->v_ino = inode->i_ino;
+    leaf->has_anchor = true;
     d_drop(anchor.dentry);
-    leaf->anchor = anchor;
 
     if (inode->i_op != &nm_dir_iops) {
         ops = nm_get_nm_iop(smp_load_acquire(&inode->i_op));
@@ -1780,6 +1747,7 @@ static void nm_resolve_anchor_locked(struct nm_leaf *leaf)
             atomic_inc(&dir->refs);
         }
     }
+    path_put(&anchor);
 }
 
 static struct nm_rule_array nm_virtual_parent_rules = {
@@ -1845,7 +1813,6 @@ static int nm_prune_empty_virtual_dirs_locked(struct nm_dir_node *dir)
 
 static void nm_free_leaf(struct nm_leaf *leaf, bool deferred)
 {
-    if (leaf->anchor.dentry) path_put(&leaf->anchor);
     nm_dir_put(leaf->this_dir);
     nm_dir_put(leaf->parent_dir);
     if (deferred) kfree_rcu(leaf, rcu);
@@ -2003,13 +1970,25 @@ static int nm_generate_virtual_topology(struct nm_leaf *target, unsigned int uid
 
         if ((parent = nm_find_leaf(target->paths, parent_len, hash))) {
             struct nm_rule *rule = nm_select_rule(parent, uid);
+            struct path anchor;
+            bool have_anchor = false;
+
             if ((rule && !(rule->flags & NM_FLAG_IS_DIR)) || !parent->this_dir) { err = -ENOTDIR; break; }
-            if (parent->anchor.dentry && (err = nm_hijack_dir_ops(parent->this_dir, d_backing_inode(parent->anchor.dentry)))) break;
-            err = nm_inject_child_locked(parent->this_dir, child, name, name_len);
-            if (!err && parent->anchor.dentry) {
-                struct dentry *dentry = nm_hash_and_lookup(parent->anchor.dentry, &(struct qstr)QSTR_INIT(name, name_len));
+            if (parent->has_anchor && !kern_path(parent->paths, LOOKUP_FOLLOW, &anchor)) {
+                if (nm_unwrap_virtual_backing(&anchor)) path_put(&anchor);
+                else have_anchor = true;
+            }
+
+            if (have_anchor && (err = nm_hijack_dir_ops(parent->this_dir, d_backing_inode(anchor.dentry)))) {
+                path_put(&anchor);
+                break;
+            }
+
+            if (!(err = nm_inject_child_locked(parent->this_dir, child, name, name_len)) && have_anchor) {
+                struct dentry *dentry = nm_hash_and_lookup(anchor.dentry, &(struct qstr)QSTR_INIT(name, name_len));
                 if (dentry) { d_drop(dentry); dput(dentry); }
             }
+            if (have_anchor) path_put(&anchor);
             break;
         }
 
