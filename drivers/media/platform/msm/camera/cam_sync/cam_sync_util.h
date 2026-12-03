@@ -19,6 +19,7 @@
 #include "cam_debug_util.h"
 
 extern struct sync_device *sync_dev;
+extern struct kmem_cache *kmem_payload_pool;
 
 /**
  * @brief: Finds an empty row in the sync table and sets its corresponding bit
