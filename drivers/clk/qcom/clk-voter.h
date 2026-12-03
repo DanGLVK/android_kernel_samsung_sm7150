@@ -36,10 +36,9 @@ extern const struct clk_ops clk_ops_voter;
 		.hw.init = &(struct clk_init_data){			   \
 			.ops = &clk_ops_voter,				   \
 			.name = #clk_name,				   \
-			.flags = CLK_ENABLE_HAND_OFF,			   \
+			.flags = CLK_ENABLE_HAND_OFF | _flags,			   \
 			.parent_names = (const char *[]){ #_parent_name }, \
 			.num_parents = 1,				   \
-			.flags = _flags,					\
 		},							   \
 	}
 
