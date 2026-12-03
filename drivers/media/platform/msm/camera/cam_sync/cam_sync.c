@@ -21,7 +21,7 @@
 #include "cam_common_util.h"
 
 struct sync_device *sync_dev;
-static struct kmem_cache *kmem_payload_pool;
+struct kmem_cache *kmem_payload_pool;
 
 /*
  * Flag to determine whether to enqueue cb of a
