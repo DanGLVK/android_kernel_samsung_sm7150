@@ -922,19 +922,44 @@ static int nm_mmap_prepare(struct vm_area_desc *desc)
 }
 #endif
 
+static struct file *nm_open_ro_fallback(struct file *file)
+{
+    struct nm_inode_info *info = READ_ONCE(file_inode(file)->i_private);
+    if (!info || !info->r_path.dentry) return ERR_PTR(-EINVAL);
+    return dentry_open(&info->r_path, O_RDONLY, file->f_cred);
+}
+
 static long nm_unlocked_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-    struct file *real_file = file->private_data;
-    if (!real_file || !real_file->f_op->unlocked_ioctl) return -ENOTTY;
-    return real_file->f_op->unlocked_ioctl(real_file, cmd, arg);
+    struct file *real_file = file->private_data, *tmp = NULL;
+    long ret = -ENOTTY;
+
+    if (!real_file) {
+        tmp = nm_open_ro_fallback(file);
+        if (IS_ERR(tmp)) return -ENOTTY;
+        real_file = tmp;
+    }
+    if (real_file->f_op->unlocked_ioctl)
+        ret = real_file->f_op->unlocked_ioctl(real_file, cmd, arg);
+    if (tmp) fput(tmp);
+    return ret;
 }
 
 #ifdef CONFIG_COMPAT
 static long nm_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
-    struct file *real_file = file->private_data;
-    if (!real_file || !real_file->f_op->compat_ioctl) return -ENOTTY;
-    return real_file->f_op->compat_ioctl(real_file, cmd, arg);
+    struct file *real_file = file->private_data, *tmp = NULL;
+    long ret = -ENOTTY;
+
+    if (!real_file) {
+        tmp = nm_open_ro_fallback(file);
+        if (IS_ERR(tmp)) return -ENOTTY;
+        real_file = tmp;
+    }
+    if (real_file->f_op->compat_ioctl)
+        ret = real_file->f_op->compat_ioctl(real_file, cmd, arg);
+    if (tmp) fput(tmp);
+    return ret;
 }
 #endif
 
@@ -958,8 +983,7 @@ static ssize_t nm_splice_write(struct pipe_inode_info *pipe, struct file *out,
                                loff_t *ppos, size_t len, unsigned int flags)
 {
     struct file *real_file = out->private_data;
-    if (!real_file) return 0;
-    if (!real_file->f_op->splice_write) return -EINVAL;
+    if (!real_file || !real_file->f_op->splice_write) return -EINVAL;
     return real_file->f_op->splice_write(pipe, real_file, ppos, len, flags);
 }
 
