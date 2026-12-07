@@ -602,7 +602,15 @@ static int nm_iterate_view(struct file *file, struct dir_context *ctx, const str
     if (unlikely(uid_blocked || !dir_node))
         return nm_call_iterate(real_file, ctx, fop);
 
-    if (dir_node && READ_ONCE(dir_node->needs_proxy_count) == 0) {
+    /*
+     * The proxy does two jobs: filter child rules, and swallow backing
+     * entries that nm_emit_virtual_children() re-emits.  nm_node_needs_proxy()
+     * only covers the first, so the only provably safe shortcut is a node
+     * with no children at all.
+     */
+    if (dir_node && READ_ONCE(dir_node->needs_proxy_count) == 0 &&
+        READ_ONCE(dir_node->readdir_count) == 0 &&
+        !rcu_access_pointer(dir_node->children)) {
         loff_t prev_pos = ctx->pos;
         res = nm_call_iterate(real_file, ctx, fop);
         if (res < 0 || ctx->pos != prev_pos) return res;
