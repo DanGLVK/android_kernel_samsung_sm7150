@@ -114,6 +114,7 @@ struct nm_rule {
     unsigned int deny_start;
     unsigned int deny_end;
     u16 flags;
+    u8 d_type;
 };
 
 struct nm_rule_array {
@@ -135,6 +136,7 @@ struct nm_node {
     u16 name_len;
     u16 name_hash;
     u8 flags;
+    u8 needs_proxy_count;
     atomic_t refs;
     union { struct hlist_node ht_node; struct nm_node *next; struct rcu_head rcu; };
     char path[];
@@ -454,6 +456,17 @@ static inline int nm_call_orig_revalidate(const struct dentry_operations *dops, 
 #else
     return dops->d_revalidate(dentry, flags);
 #endif
+}
+
+static inline long nm_call_ioctl(struct file *f, unsigned int cmd, unsigned long arg, bool compat) {
+#ifdef CONFIG_COMPAT
+    if (compat) {
+        if (!f->f_op || !f->f_op->compat_ioctl) return -ENOTTY;
+        return f->f_op->compat_ioctl(f, cmd, arg);
+    }
+#endif
+    if (!f->f_op || !f->f_op->unlocked_ioctl) return -ENOTTY;
+    return f->f_op->unlocked_ioctl(f, cmd, arg);
 }
 
 static inline bool nm_inode_is_virtual(struct inode *inode) {
