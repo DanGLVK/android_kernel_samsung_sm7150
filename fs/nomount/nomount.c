@@ -421,12 +421,10 @@ static void nm_refresh_binding(struct inode *inode, const struct path *path)
 {
     struct nm_inode_info *info = READ_ONCE(inode->i_private);
     struct dentry *old;
-    if (!info || !path->dentry || path->mnt != info->r_path.mnt ||
-        (old = READ_ONCE(info->r_path.dentry)) == path->dentry)
-        return;
-    dget(path->dentry);
+    if (!info || !path->dentry || (old = READ_ONCE(info->r_path.dentry)) == path->dentry) return;
+    path_get(path);
     if (cmpxchg(&info->r_path.dentry, old, path->dentry) == old) dput(old);
-    else dput(path->dentry);
+    else path_put(path);
 }
 
 /** Rule materialization **/
@@ -602,15 +600,7 @@ static int nm_iterate_view(struct file *file, struct dir_context *ctx, const str
     if (unlikely(uid_blocked || !dir_node))
         return nm_call_iterate(real_file, ctx, fop);
 
-    /*
-     * The proxy does two jobs: filter child rules, and swallow backing
-     * entries that nm_emit_virtual_children() re-emits.  nm_node_needs_proxy()
-     * only covers the first, so the only provably safe shortcut is a node
-     * with no children at all.
-     */
-    if (dir_node && READ_ONCE(dir_node->needs_proxy_count) == 0 &&
-        READ_ONCE(dir_node->readdir_count) == 0 &&
-        !rcu_access_pointer(dir_node->children)) {
+    if (dir_node && READ_ONCE(dir_node->needs_proxy_count) == 0) {
         loff_t prev_pos = ctx->pos;
         res = nm_call_iterate(real_file, ctx, fop);
         if (res < 0 || ctx->pos != prev_pos) return res;
@@ -673,6 +663,7 @@ static int nm_hijacked_iterate_dir(struct file *file, struct dir_context *ctx)
     const struct file_operations *orig_fop;
     struct nm_node *n, *dir_node = NULL;
     struct nm_dir_ops *nm_fop;
+    bool opaque = false;
     int res;
 
     rcu_read_lock();
@@ -686,7 +677,14 @@ static int nm_hijacked_iterate_dir(struct file *file, struct dir_context *ctx)
 
     if (unlikely(!orig_fop || !dir_node))
         return orig_fop ? nm_call_iterate(file, ctx, orig_fop) : -ENOTDIR;
-    res = nm_iterate_view(file, ctx, orig_fop, dir_node, true, false);
+
+    if (unlikely(dir_node->flags & NM_NODE_HAS_OPAQUE)) {
+        struct nm_rule *rule;
+        uid_t fsuid = current_fsuid().val;
+        if (!nm_is_uid_blocked(fsuid) && (rule = nm_select_rule(dir_node, fsuid)) && (rule->flags & NM_FLAG_OPAQUE))
+            opaque = true;
+    }
+    res = nm_iterate_view(file, ctx, orig_fop, dir_node, true, opaque);
     nm_node_put(dir_node);
     return res;
 }
@@ -1049,7 +1047,8 @@ static ssize_t nm_splice_write(struct pipe_inode_info *pipe, struct file *out,
                                loff_t *ppos, size_t len, unsigned int flags)
 {
     struct file *real_file = out->private_data;
-    if (!real_file || !real_file->f_op->splice_write) return -EINVAL;
+    if (!real_file) return 0;
+    if (!real_file->f_op->splice_write) return -EINVAL;
     return real_file->f_op->splice_write(pipe, real_file, ppos, len, flags);
 }
 
@@ -1710,7 +1709,7 @@ static inline bool nm_node_needs_proxy(struct nm_node *node, struct nm_rule_arra
     if (!rules) return false;
     for (int i = 0; i < rules->count; i++) {
         struct nm_rule *r = &rules->rules[i];
-        if (r->flags & (NM_FLAG_WHITEOUT | NM_FLAG_OPAQUE | NM_FLAG_IS_DIR)) return true;
+        if (r->flags & (NM_FLAG_WHITEOUT | NM_FLAG_IS_DIR)) return true;
         if (r->r_path.dentry) {
             struct inode *inode = d_backing_inode(r->r_path.dentry);
             if (inode && !S_ISREG(inode->i_mode)) return true;
@@ -2248,6 +2247,9 @@ static int nm_add_rule_locked(const char *v_path, const char *r_path, u16 v_len,
 
     if (fresh && (new_rule.flags & NM_FLAG_IS_DIR))
         nm_resolve_anchor_locked(node);
+
+    if (new_rule.flags & NM_FLAG_OPAQUE)
+        node->flags |= NM_NODE_HAS_OPAQUE;
 
     old = rcu_dereference_protected(node->rules, lockdep_is_held(&nm_mutex));
     attach_parent = !old;
