@@ -1108,6 +1108,87 @@ static void location_detect(struct sec_ts_data *ts, char *loc, int x, int y)
 		strcat(loc, "N");
 }
 
+/* Same zones as location_detect(): "E." and "e." are where the IC grip
+ * handler runs and can restart a held contact at any scan frame. */
+static bool sec_ts_is_edge_zone(struct sec_ts_data *ts, int x)
+{
+	return x < ts->plat_data->area_edge ||
+		x >= (ts->plat_data->max_x - ts->plat_data->area_edge);
+}
+
+/* Finish a pointer that was held down through edge churn. The caller holds
+ * eventlock but does the input_sync(). */
+static void sec_ts_edge_ghost_end(struct sec_ts_data *ts, int t_id)
+{
+	char location[SEC_TS_LOCATION_DETECT_SIZE] = { 0, };
+
+	location_detect(ts, location, ts->coord[t_id].x, ts->coord[t_id].y);
+
+	input_mt_slot(ts->input_dev, t_id);
+	if (ts->plat_data->support_mt_pressure)
+		input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
+	input_report_abs(ts->input_dev, ABS_MT_CUSTOM, 0);
+	input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, 0);
+
+	if (ts->touch_count > 0)
+		ts->touch_count--;
+	if (ts->touch_count == 0) {
+		input_report_key(ts->input_dev, BTN_TOUCH, 0);
+		input_report_key(ts->input_dev, BTN_TOOL_FINGER, 0);
+		ts->check_multi = 0;
+		ts->print_info_cnt_release = 0;
+	}
+
+	input_info(true, &ts->client->dev, "[RE] end tID:%d loc:%s x:%d y:%d tc:%d\n",
+			t_id, location, ts->coord[t_id].x, ts->coord[t_id].y,
+			ts->touch_count);
+
+	ts->coord[t_id].ghost = false;
+	ts->coord[t_id].pending_press = false;
+	ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
+	ts->coord[t_id].mcount = 0;
+	ts->coord[t_id].palm_count = 0;
+	ts->coord[t_id].noise_level = 0;
+	ts->coord[t_id].max_strength = 0;
+	ts->coord[t_id].hover_id_num = 0;
+}
+
+/* No IRQ arrives when the finger really lifts after an edge churn run, so the
+ * held pointer is ended from a timer. Each press/release of the run pushes the
+ * deadline forward by SEC_TS_EDGE_GHOST_MS. */
+static void sec_ts_edge_ghost_work(struct work_struct *work)
+{
+	struct sec_ts_data *ts = container_of(work, struct sec_ts_data,
+			edge_ghost.work);
+	unsigned long next = 0;
+	bool ended = false;
+	int i;
+
+	mutex_lock(&ts->eventlock);
+
+	for (i = 0; i < MAX_SUPPORT_TOUCH_COUNT; i++) {
+		if (!ts->coord[i].ghost)
+			continue;
+
+		if (time_before(jiffies, ts->coord[i].ghost_expire)) {
+			if (!next || time_before(ts->coord[i].ghost_expire, next))
+				next = ts->coord[i].ghost_expire;
+			continue;
+		}
+
+		sec_ts_edge_ghost_end(ts, i);
+		ended = true;
+	}
+
+	if (ended)
+		input_sync(ts->input_dev);
+
+	if (next)
+		schedule_delayed_work(&ts->edge_ghost, next - jiffies);
+
+	mutex_unlock(&ts->eventlock);
+}
+
 #define MAX_EVENT_COUNT 31
 static void sec_ts_read_event(struct sec_ts_data *ts)
 {
@@ -1373,7 +1454,9 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 					if (ts->coord[t_id].action == SEC_TS_COORDINATE_ACTION_RELEASE) {
 
 						/* If touch was dropped at press time, ignore release */
-						if (pre_action == SEC_TS_COORDINATE_ACTION_NONE && !ts->coord[t_id].pending_press) {
+						if (pre_action == SEC_TS_COORDINATE_ACTION_NONE &&
+								!ts->coord[t_id].pending_press &&
+								!ts->coord[t_id].ghost) {
 							ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
 							break;
 						}
@@ -1423,6 +1506,33 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 							input_sync(ts->input_dev);
 						}
 
+						/* Edge churn: a contact inside the edge zone that
+						 * ends before it ever reported a MOVE is the IC grip
+						 * handler cutting a held finger, not a tap. Keep the
+						 * pointer down; a press in this slot continues it and
+						 * the work above ends it if none arrives. */
+						if (ts->coord[t_id].mcount == 0 &&
+								(ts->coord[t_id].ghost ||
+								 sec_ts_is_edge_zone(ts, ts->coord[t_id].x))) {
+							if (!ts->coord[t_id].ghost)
+								input_info(true, &ts->client->dev,
+										"[RE] hold tID:%d x:%d y:%d z:%d\n",
+										t_id, ts->coord[t_id].x,
+										ts->coord[t_id].y, ts->coord[t_id].z);
+
+							ts->coord[t_id].ghost = true;
+							ts->coord[t_id].ghost_expire = jiffies +
+									msecs_to_jiffies(SEC_TS_EDGE_GHOST_MS);
+							schedule_delayed_work(&ts->edge_ghost,
+									msecs_to_jiffies(SEC_TS_EDGE_GHOST_MS));
+							ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
+							ts->coord[t_id].palm_count = 0;
+							ts->coord[t_id].noise_level = 0;
+							ts->coord[t_id].max_strength = 0;
+							ts->coord[t_id].hover_id_num = 0;
+							break;
+						}
+
 						input_mt_slot(ts->input_dev, t_id);
 						if (ts->plat_data->support_mt_pressure)
 							input_report_abs(ts->input_dev, ABS_MT_PRESSURE, 0);
@@ -1466,6 +1576,7 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 #endif
 						ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
 						ts->coord[t_id].fused = false;
+						ts->coord[t_id].ghost = false;
 						ts->coord[t_id].mcount = 0;
 						ts->coord[t_id].palm_count = 0;
 						ts->coord[t_id].noise_level = 0;
@@ -1480,6 +1591,61 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 						ts->coord[t_id].press_z = ts->coord[t_id].z;
 						ts->coord[t_id].press_major = ts->coord[t_id].major;
 						ts->coord[t_id].press_minor = ts->coord[t_id].minor;
+
+						/* Edge churn: the finger never left, the grip handler
+						 * just restarted reporting it. Continue the held
+						 * pointer as a move when the new position is still in
+						 * the edge zone and close to the last one. */
+						if (ts->coord[t_id].ghost) {
+							int dx = (int)ts->coord[t_id].x - (int)ts->coord[t_id].p_x;
+							int dy = (int)ts->coord[t_id].y - (int)ts->coord[t_id].p_y;
+
+							if (sec_ts_is_edge_zone(ts, ts->coord[t_id].x) &&
+									dx * dx + dy * dy <= SEC_TS_EDGE_GHOST_DIST2) {
+								ts->coord[t_id].ghost_expire = jiffies +
+										msecs_to_jiffies(SEC_TS_EDGE_GHOST_MS);
+								schedule_delayed_work(&ts->edge_ghost,
+										msecs_to_jiffies(SEC_TS_EDGE_GHOST_MS));
+
+								input_mt_slot(ts->input_dev, t_id);
+								input_mt_report_slot_state(ts->input_dev,
+										MT_TOOL_FINGER, 1);
+								input_report_abs(ts->input_dev,
+										ABS_MT_POSITION_X, ts->coord[t_id].x);
+								input_report_abs(ts->input_dev,
+										ABS_MT_POSITION_Y, ts->coord[t_id].y);
+								input_report_abs(ts->input_dev,
+										ABS_MT_TOUCH_MAJOR, ts->coord[t_id].major);
+								input_report_abs(ts->input_dev,
+										ABS_MT_TOUCH_MINOR, ts->coord[t_id].minor);
+								if (ts->plat_data->support_mt_pressure)
+									input_report_abs(ts->input_dev,
+											ABS_MT_PRESSURE, ts->coord[t_id].z);
+								if (ts->brush_mode)
+									input_report_abs(ts->input_dev, ABS_MT_CUSTOM,
+											(p_event_coord->max_energy_flag << 16) |
+											(force_strength << 8) |
+											(ts->coord[t_id].z << 1) | ts->coord[t_id].palm);
+								else
+									input_report_abs(ts->input_dev, ABS_MT_CUSTOM,
+											(p_event_coord->max_energy_flag << 16) |
+											(force_strength << 8) |
+											(BRUSH_Z_DATA << 1) | ts->coord[t_id].palm);
+
+								input_info(true, &ts->client->dev,
+										"[RE] glide tID:%d x:%d y:%d\n",
+										t_id, ts->coord[t_id].x,
+										ts->coord[t_id].y);
+
+								ts->coord[t_id].p_x = ts->coord[t_id].x;
+								ts->coord[t_id].p_y = ts->coord[t_id].y;
+								ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_MOVE;
+								break;
+							}
+
+							/* a different contact reusing this slot */
+							sec_ts_edge_ghost_end(ts, t_id);
+						}
 
 						/* Crack lobe suppression: a second slot pressing while a
 						 * nearby slot is still active is the second lobe of one
@@ -1601,9 +1767,28 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 #endif
 					} else if (ts->coord[t_id].action == SEC_TS_COORDINATE_ACTION_MOVE) {
 						/* If touch was dropped at press time, ignore movement */
-						if (pre_action == SEC_TS_COORDINATE_ACTION_NONE && !ts->coord[t_id].pending_press) {
+						if (pre_action == SEC_TS_COORDINATE_ACTION_NONE &&
+								!ts->coord[t_id].pending_press &&
+								!ts->coord[t_id].ghost) {
 							ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
 							break;
+						}
+
+						/* Edge churn: the slot is still held down from a ghost,
+						 * so this frame only moves the existing pointer. */
+						if (ts->coord[t_id].ghost) {
+							int dx = (int)ts->coord[t_id].x - (int)ts->coord[t_id].p_x;
+							int dy = (int)ts->coord[t_id].y - (int)ts->coord[t_id].p_y;
+
+							if (!sec_ts_is_edge_zone(ts, ts->coord[t_id].x) ||
+									dx * dx + dy * dy > SEC_TS_EDGE_GHOST_DIST2) {
+								/* a different contact reusing this slot */
+								sec_ts_edge_ghost_end(ts, t_id);
+								ts->coord[t_id].action = SEC_TS_COORDINATE_ACTION_NONE;
+								break;
+							}
+
+							ts->coord[t_id].ghost = false;
 						}
 
 						/* Centroid Settle: Emit ACTION_DOWN at the true settled coordinates */
@@ -1640,6 +1825,8 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 							location_detect(ts, location, ts->coord[t_id].x, ts->coord[t_id].y);
 							ts->coord[t_id].p_x = ts->coord[t_id].x;
 							ts->coord[t_id].p_y = ts->coord[t_id].y;
+							/* a real MOVE frame was reported: not edge churn */
+							ts->coord[t_id].mcount = 1;
 							break;
 						}
 
@@ -2896,6 +3083,7 @@ static int sec_ts_probe(struct i2c_client *client, const struct i2c_device_id *i
 	INIT_DELAYED_WORK(&ts->work_read_info, sec_ts_read_info_work);
 	INIT_DELAYED_WORK(&ts->work_print_info, sec_ts_print_info_work);
 	INIT_DELAYED_WORK(&ts->work_read_functions, sec_ts_get_touch_function);
+	INIT_DELAYED_WORK(&ts->edge_ghost, sec_ts_edge_ghost_work);
 
 	i2c_set_clientdata(client, ts);
 
@@ -3214,6 +3402,7 @@ void sec_ts_unlocked_release_all_finger(struct sec_ts_data *ts)
 		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
 		ts->coord[i].pending_press = false;
 		ts->coord[i].fused = false;
+		ts->coord[i].ghost = false;
 
 		if ((ts->coord[i].action == SEC_TS_COORDINATE_ACTION_PRESS) ||
 				(ts->coord[i].action == SEC_TS_COORDINATE_ACTION_MOVE)) {
@@ -3272,6 +3461,7 @@ void sec_ts_locked_release_all_finger(struct sec_ts_data *ts)
 		input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, false);
 		ts->coord[i].pending_press = false;
 		ts->coord[i].fused = false;
+		ts->coord[i].ghost = false;
 
 		if ((ts->coord[i].action == SEC_TS_COORDINATE_ACTION_PRESS) ||
 				(ts->coord[i].action == SEC_TS_COORDINATE_ACTION_MOVE)) {
@@ -3655,6 +3845,7 @@ static int sec_ts_remove(struct i2c_client *client)
 	cancel_delayed_work_sync(&ts->work_read_info);
 	cancel_delayed_work_sync(&ts->work_print_info);
 	cancel_delayed_work_sync(&ts->work_read_functions);
+	cancel_delayed_work_sync(&ts->edge_ghost);
 	disable_irq_nosync(ts->client->irq);
 	free_irq(ts->client->irq, ts);
 	input_info(true, &ts->client->dev, "%s: irq disabled\n", __func__);

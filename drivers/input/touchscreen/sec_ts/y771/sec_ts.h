@@ -27,6 +27,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/irq.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of_gpio.h>
@@ -127,6 +128,19 @@
 #define SEC_TS_CRACK_WEAK_MAJOR		5
 /* measured lobe pair separation: (3550,3410)/(3640,3640) -> ~250 raw px */
 #define SEC_TS_CRACK_LOBE_DIST2		(300 * 300)
+
+/*
+ * Edge churn (y771): inside the edge zone the IC grip handler keeps stopping
+ * and restarting a held finger, so it arrives as PRESS + RELEASE every scan
+ * frame (25-60 ms) with no MOVE in between, i.e. a string of taps instead of
+ * one glide. A contact that is released before it ever moved keeps its
+ * pointer down for this window; a press in the same slot continues it.
+ * 150 ms covers six 25 ms frames, the longest gap seen in a captured run.
+ */
+#define SEC_TS_EDGE_GHOST_MS		150
+/* Resume radius: per-frame steps in a churn run reach 1454 raw px, while a
+ * different contact (left edge -> right edge, edge -> centre) is further. */
+#define SEC_TS_EDGE_GHOST_DIST2		(1500 * 1500)
 
 #define SEC_TS_FW_HEADER_SIGN		0x53494654
 #define SEC_TS_FW_CHUNK_SIGN		0x53434654
@@ -740,6 +754,10 @@ struct sec_ts_coordinate {
 	bool fused;
 	s16 fused_dx;
 	s16 fused_dy;
+	/* edge churn: pointer kept down after the IC dropped the contact while
+	 * the finger is still held at the screen edge */
+	bool ghost;
+	unsigned long ghost_expire;
 	bool palm;
 	int palm_count;
 	u8 left_event;
@@ -813,6 +831,7 @@ struct sec_ts_data {
 	volatile bool reset_is_on_going;
 #endif
 	struct delayed_work work_read_functions;
+	struct delayed_work edge_ghost;
 #ifdef CONFIG_INPUT_SEC_SECURE_TOUCH
 	atomic_t secure_enabled;
 	atomic_t secure_pending_irqs;
