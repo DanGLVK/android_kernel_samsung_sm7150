@@ -1680,6 +1680,15 @@ static void sec_ts_read_event(struct sec_ts_data *ts)
 										ts->coord[i].fused_dx = mx - (int)ts->coord[i].x;
 										ts->coord[i].fused_dy = my - (int)ts->coord[i].y;
 										ts->coord[i].fused = true;
+										/* The release-time strength test must see the
+										 * whole pair: the second lobe can carry the
+										 * signal the primary lacks in frame 0, and
+										 * both lobes weak is the oscillation
+										 * signature the test is there to catch. */
+										ts->coord[i].press_z = max(ts->coord[i].press_z,
+												ts->coord[t_id].press_z);
+										ts->coord[i].press_major = max(ts->coord[i].press_major,
+												ts->coord[t_id].press_major);
 										ts->coord[i].x = mx < 0 ? 0 : (mx > 0xfff ? 0xfff : mx);
 										ts->coord[i].y = my < 0 ? 0 : (my > 0xfff ? 0xfff : my);
 										ts->coord[i].p_x = ts->coord[i].x;
