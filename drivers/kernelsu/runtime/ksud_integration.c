@@ -496,6 +496,7 @@ void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_pt
 #endif
 
 static bool safe_mode_flag = false;
+static unsigned int volumeup_pressed_count = 0;
 #define VOLUME_PRESS_THRESHOLD_COUNT 3
 bool ksu_is_safe_mode()
 {
@@ -517,7 +518,6 @@ bool ksu_is_safe_mode()
 
 static void vol_detector_event(struct input_handle *handle, unsigned int type, unsigned int code, int value)
 {
-	static int vol_up_cnt = 0;
 	static int vol_down_cnt = 0;
 
 	if (!value)
@@ -532,11 +532,11 @@ static void vol_detector_event(struct input_handle *handle, unsigned int type, u
 	}
 
 	if (code == KEY_VOLUMEUP) {
-		vol_up_cnt++;
+		volumeup_pressed_count++;
 		pr_info("KEY_VOLUMEUP press detected!\n");
 	}
 
-	pr_info("volume_pressed_count: vol_up: %d vol_down: %d\n", vol_up_cnt, vol_down_cnt);
+	pr_info("volume_pressed_count: vol_up: %u vol_down: %d\n", volumeup_pressed_count, vol_down_cnt);
 
 	/*
 	 * on upstream we call stop_input_hook() here but this is causing issues
@@ -545,10 +545,15 @@ static void vol_detector_event(struct input_handle *handle, unsigned int type, u
 	 * since unregging is done anyway on ksu_is_safe_mode() or on_post_fs_data() we just dont bother.
 	 *
 	 */
-	if (vol_up_cnt >= VOLUME_PRESS_THRESHOLD_COUNT || vol_down_cnt >= VOLUME_PRESS_THRESHOLD_COUNT) {
+	if (vol_down_cnt >= VOLUME_PRESS_THRESHOLD_COUNT) {
 		pr_info("volume keys pressed max times, safe mode detected!\n");
 		safe_mode_flag = true;
 	}
+}
+
+bool ksu_is_fastbootd_requested(void)
+{
+	return !ksu_boot_completed && volumeup_pressed_count >= VOLUME_PRESS_THRESHOLD_COUNT;
 }
 
 static int vol_detector_connect(struct input_handler *handler, struct input_dev *dev,
