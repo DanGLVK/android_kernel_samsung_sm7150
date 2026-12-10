@@ -148,6 +148,7 @@ static void nm_init_prealloc_inode(struct inode *inode, struct nm_inode_info *in
         inode->i_flags |= S_PRIVATE;
     }
 
+    info->r_inode = r_inode;
     inode->i_ino = v_ino;
     inode->i_private = info;
     inode->i_flags |= S_NOATIME | S_NOCMTIME;
@@ -199,21 +200,18 @@ static bool nm_inode_matches_binding(struct inode *inode, const struct path *pat
 static bool nm_binding_matches_rule(struct inode *inode, const struct nm_rule *rule)
 {
     struct nm_inode_info *info = READ_ONCE(inode->i_private);
-    struct dentry *d;
+    struct dentry *d, *rd;
     struct inode *r_inode;
 
-    if (!info || info->backing_child || inode->i_op != &nm_file_iops || info->opaque)
+    if (unlikely(!info || info->backing_child || inode->i_op != &nm_file_iops || info->opaque))
         return false;
-    d = READ_ONCE(info->r_path.dentry);
-    if (!d || nm_backing_gone(d))
+    if (unlikely(!(r_inode = READ_ONCE(info->r_inode)) || !r_inode->i_nlink || !(d = READ_ONCE(info->r_path.dentry))))
         return false;
-    if (d != rule->r_path.dentry) {
-        struct dentry *rd = rule->r_path.dentry;
-        if (d->d_parent != rd->d_parent || d->d_name.len != rd->d_name.len ||
-            memcmp(d->d_name.name, rd->d_name.name, rd->d_name.len))
-            return false;
-    }
-    r_inode = d_backing_inode(d);
+    if (likely(d == READ_ONCE(rule->r_path.dentry)))
+        return true;
+    if (unlikely(!(rd = READ_ONCE(rule->r_path.dentry)) || d->d_parent != rd->d_parent ||
+              d->d_name.len != rd->d_name.len || memcmp(d->d_name.name, rd->d_name.name, rd->d_name.len)))
+        return false;
     return nm_inode_matches_attrs(inode, r_inode);
 }
 
@@ -363,7 +361,7 @@ static int nm_d_revalidate_common(struct inode *parent_inode, const struct qstr 
         return nm_drop_dentry(dentry, flags);
     }
 
-    if (has_rule || (!uid_blocked && nm_is_our_dops(iop, READ_ONCE(dentry->d_op))))
+    if (has_rule)
         return nm_drop_dentry(dentry, flags);
     return nm_call_orig_revalidate(nm_get_orig_dops(iop), parent_inode, name, dentry, flags);
 }
@@ -596,15 +594,7 @@ static int nm_iterate_view(struct file *file, struct dir_context *ctx, const str
     if (unlikely(uid_blocked || !dir_node))
         return nm_call_iterate(real_file, ctx, fop);
 
-    /*
-     * The proxy does two jobs: filter child rules, and swallow backing
-     * entries that nm_emit_virtual_children() re-emits.  nm_node_needs_proxy()
-     * only covers the first, so the only provably safe shortcut is a node
-     * with no children at all.
-     */
-    if (dir_node && READ_ONCE(dir_node->needs_proxy_count) == 0 &&
-        READ_ONCE(dir_node->readdir_count) == 0 &&
-        !rcu_access_pointer(dir_node->children)) {
+    if (dir_node && READ_ONCE(dir_node->needs_proxy_count) == 0) {
         loff_t prev_pos = ctx->pos;
         res = nm_call_iterate(real_file, ctx, fop);
         if (res < 0 || ctx->pos != prev_pos) return res;
@@ -685,7 +675,6 @@ static int nm_hijacked_iterate_dir(struct file *file, struct dir_context *ctx)
     if (unlikely(dir_node->flags & NM_NODE_HAS_OPAQUE)) {
         struct nm_rule *rule;
         uid_t fsuid = current_fsuid().val;
-        rcu_guard();
         if (!nm_is_uid_blocked(fsuid) && (rule = nm_select_rule(dir_node, fsuid)) && (rule->flags & NM_FLAG_OPAQUE))
             opaque = true;
     }
@@ -848,8 +837,7 @@ static int nm_open(struct inode *inode, struct file *file)
         return 0;
     }
 
-    r_inode = d_backing_inode(info->r_path.dentry);
-    if (r_inode && r_inode->i_nlink && nm_can_read_direct(inode, file, r_inode)) {
+    if ((r_inode = info->r_inode) && r_inode->i_nlink && nm_can_read_direct(inode, file, r_inode)) {
         nm_sync_inode_size(inode, r_inode);
         file->private_data = NULL;
         return 0;
@@ -1025,7 +1013,8 @@ static ssize_t nm_splice_write(struct pipe_inode_info *pipe, struct file *out,
                                loff_t *ppos, size_t len, unsigned int flags)
 {
     struct file *real_file = out->private_data;
-    if (!real_file || !real_file->f_op->splice_write) return -EINVAL;
+    if (!real_file) return 0;
+    if (!real_file->f_op->splice_write) return -EINVAL;
     return real_file->f_op->splice_write(pipe, real_file, ppos, len, flags);
 }
 
@@ -2172,6 +2161,28 @@ static int nm_generate_virtual_topology(struct nm_node *target, unsigned int uid
 
 /*** Rule Operations ***/
 
+static void nm_invalidate_cached_child(const char *path, u16 len)
+{
+    char *buf;
+    const char *slash = NULL;
+    struct path parent;
+
+    for (u16 i = 0; i < len; i++)
+        if (path[i] == '/') slash = path + i;
+    if (!slash || slash == path) return;
+
+    buf = kmemdup_nul(path, (size_t)(slash - path), GFP_KERNEL);
+    if (!buf) return;
+    if (kern_path(buf, LOOKUP_FOLLOW, &parent)) {
+        kfree(buf);
+        return;
+    }
+    kfree(buf);
+
+    nm_drop_child_dentry(parent.dentry, slash + 1, len - (u16)(slash - path) - 1);
+    path_put(&parent);
+}
+
 static int nm_add_rule_locked(const char *v_path, const char *r_path, u16 v_len, u16 r_len, u32 flags,
                               unsigned int uid, unsigned int uid_end, unsigned int deny_start, unsigned int deny_end)
 {
@@ -2266,6 +2277,7 @@ static int nm_add_rule_locked(const char *v_path, const char *r_path, u16 v_len,
         nm_publish_rules_locked(node, array, old);
     }
 
+    nm_invalidate_cached_child(node->path, node->path_len);
     return 0;
 
 out_node: if (fresh) kfree(node);

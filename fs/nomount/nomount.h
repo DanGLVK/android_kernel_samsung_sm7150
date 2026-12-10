@@ -90,6 +90,7 @@ struct nm_sop {
 
 struct nm_inode_info {
     struct path r_path;
+    struct inode *r_inode;
     struct nm_node *node;
     bool opaque;
     bool backing_child;
@@ -137,7 +138,7 @@ struct nm_node {
     u16 name_len;
     u16 name_hash;
     u8 flags;
-    int needs_proxy_count;
+    u8 needs_proxy_count;
     atomic_t refs;
     union { struct hlist_node ht_node; struct nm_node *next; struct rcu_head rcu; };
     char path[];
