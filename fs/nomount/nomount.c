@@ -713,7 +713,7 @@ static int nm_hijacked_iterate_dir(struct file *file, struct dir_context *ctx)
     orig_fop = rcu_dereference(file->f_op);
     if ((nm_fop = nm_get_nm_fop(orig_fop))) {
         orig_fop = nm_fop->orig_fop;
-        if ((n = rcu_dereference(nm_fop->node)) && rcu_access_pointer(n->children) && (READ_ONCE(n->readdir_count) || nm_is_virtual_pos(ctx->pos)))
+        if ((n = rcu_dereference(nm_fop->node)) && rcu_access_pointer(n->children) && (READ_ONCE(n->readdir_count) || nm_is_virtual_pos(ctx->pos)) && atomic_inc_not_zero(&n->refs))
             dir_node = n;
     }
     rcu_read_unlock();
@@ -729,6 +729,7 @@ static int nm_hijacked_iterate_dir(struct file *file, struct dir_context *ctx)
             opaque = true;
     }
     res = nm_iterate_view(file, ctx, orig_fop, dir_node, true, opaque);
+    nm_node_put(dir_node);
     return res;
 }
 
