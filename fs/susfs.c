@@ -1052,8 +1052,10 @@ void susfs_add_open_redirect(void __user **user_info) {
 
 	new_entry_target->target_ino = target_inode->i_ino;
 	new_entry_target->target_dev = target_inode->i_sb->s_dev;
+	new_entry_target->target_igen = target_inode->i_generation;
 	new_entry_target->redirected_ino = redirected_inode->i_ino;
 	new_entry_target->redirected_dev = redirected_inode->i_sb->s_dev;
+	new_entry_target->redirected_igen = redirected_inode->i_generation;
 	new_entry_target->info.uid_scheme = info.uid_scheme;
 	new_entry_target->reversed_lookup_only = false;
 	new_entry_target->spoofed_mnt_id = real_mount(target_path.mnt)->mnt_id;
@@ -1062,8 +1064,10 @@ void susfs_add_open_redirect(void __user **user_info) {
 
 	new_entry_redirected->target_ino = redirected_inode->i_ino;
 	new_entry_redirected->target_dev = redirected_inode->i_sb->s_dev;
+	new_entry_redirected->target_igen = redirected_inode->i_generation;
 	new_entry_redirected->redirected_ino = target_inode->i_ino;
 	new_entry_redirected->redirected_dev = target_inode->i_sb->s_dev;
+	new_entry_redirected->redirected_igen = target_inode->i_generation;
 	new_entry_redirected->info.uid_scheme = info.uid_scheme;
 	new_entry_redirected->reversed_lookup_only = true;
 	new_entry_redirected->spoofed_mnt_id = new_entry_target->spoofed_mnt_id;
@@ -1147,7 +1151,8 @@ struct filename *susfs_open_redirect_spoof_do_sys_openat(struct inode *inode) {
 
 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
 		if (!entry->reversed_lookup_only &&
-			entry->target_dev == inode->i_sb->s_dev)
+			entry->target_dev == inode->i_sb->s_dev &&
+			entry->target_igen == inode->i_generation)
 		{
 			switch(entry->info.uid_scheme) {
 				case UID_NON_APP_PROC:
@@ -1191,7 +1196,8 @@ int susfs_open_redirect_spoof_vfs_readlink(struct inode *inode, char __user *buf
 
 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
 		if (entry->reversed_lookup_only &&
-			entry->target_dev == inode->i_sb->s_dev)
+			entry->target_dev == inode->i_sb->s_dev &&
+			entry->target_igen == inode->i_generation)
 		{
 			SUSFS_LOGI("spoof path '%s' to '%s'\n",
 					entry->info.target_pathname, entry->info.redirected_pathname);
@@ -1219,7 +1225,8 @@ int susfs_open_redirect_spoof_do_proc_readlink(struct inode *inode, char *tmp_bu
 
 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
 		if (entry->reversed_lookup_only &&
-			entry->target_dev == inode->i_sb->s_dev)
+			entry->target_dev == inode->i_sb->s_dev &&
+			entry->target_igen == inode->i_generation)
 		{
 			SUSFS_LOGI("spoof path '%s' to '%s'\n",
 					entry->info.target_pathname, entry->info.redirected_pathname);
@@ -1247,7 +1254,8 @@ int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned lo
 
 	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
 		if (entry->reversed_lookup_only &&
-			entry->target_dev == inode->i_sb->s_dev)
+			entry->target_dev == inode->i_sb->s_dev &&
+			entry->target_igen == inode->i_generation)
 		{
 			SUSFS_LOGI("spoof maps ino/dev/name for redirected path: '%s'\n",
 					entry->info.target_pathname);

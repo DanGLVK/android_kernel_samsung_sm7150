@@ -157,8 +157,10 @@ struct st_susfs_open_redirect_hlist {
 	struct hlist_node                       node;
 	unsigned long                           target_ino;
 	unsigned long                           target_dev;
+	unsigned int                            target_igen;
 	unsigned long                           redirected_ino;
 	unsigned long                           redirected_dev;
+	unsigned int                            redirected_igen;
 	int                                     spoofed_mnt_id;
 	struct kstatfs                          spoofed_kstatfs;
 	struct st_susfs_open_redirect           info;
