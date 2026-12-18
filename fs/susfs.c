@@ -1267,6 +1267,57 @@ int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned lo
 	}
 	return -EINVAL;
 }
+
+int susfs_open_redirect_spoof_vfs_statfs(struct inode *inode, struct kstatfs *buf) {
+	struct st_susfs_open_redirect_hlist *entry = NULL;
+	int srcu_idx;
+	int ret = -EINVAL;
+
+	if (!inode || !buf)
+		return -EINVAL;
+
+	srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);
+	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
+		if (entry->reversed_lookup_only &&
+			entry->target_dev == inode->i_sb->s_dev &&
+			entry->target_igen == inode->i_generation)
+		{
+			SUSFS_LOGI("spoof statfs for redirected path: '%s'\n",
+					entry->info.target_pathname);
+			memcpy(buf, &entry->spoofed_kstatfs, sizeof(*buf));
+			ret = 0;
+			break;
+		}
+	}
+	srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
+	return ret;
+}
+
+bool susfs_open_redirect_spoof_proc_fd_seq_show(struct inode *inode, int *out_mnt_id, unsigned long *out_ino) {
+	struct st_susfs_open_redirect_hlist *entry = NULL;
+	int srcu_idx;
+	bool found = false;
+
+	if (!inode || !out_mnt_id || !out_ino)
+		return false;
+
+	srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);
+	hash_for_each_possible_rcu(OPEN_REDIRECT_HLIST, entry, node, inode->i_ino) {
+		if (entry->reversed_lookup_only &&
+			entry->target_dev == inode->i_sb->s_dev &&
+			entry->target_igen == inode->i_generation)
+		{
+			SUSFS_LOGI("spoof fdinfo mnt_id/ino for redirected path: '%s'\n",
+					entry->info.target_pathname);
+			*out_mnt_id = entry->spoofed_mnt_id;
+			*out_ino = entry->redirected_ino;
+			found = true;
+			break;
+		}
+	}
+	srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
+	return found;
+}
 #endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 
 /* sus_map */
