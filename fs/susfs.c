@@ -60,6 +60,7 @@ static inline bool susfs_abi_path_ok(const char *field, size_t size)
 DEFINE_STATIC_SRCU(susfs_srcu_sus_path_loop);
 static DEFINE_MUTEX(susfs_mutex_lock_sus_path);
 static LIST_HEAD(LH_SUS_PATH_LOOP);
+static bool susfs_sus_path_loop_active;
 const struct qstr susfs_fake_qstr_name = QSTR_INIT("..5.u.S", 7); // used to re-test the dcache lookup, make sure you don't have file named like this!!
 
 void susfs_add_sus_path(void __user **user_info) {
@@ -162,6 +163,7 @@ void susfs_add_sus_path_loop(void __user **user_info) {
 		}
 	}
 	list_add_tail_rcu(&new_list->list, &LH_SUS_PATH_LOOP);
+	WRITE_ONCE(susfs_sus_path_loop_active, true);
 	mutex_unlock(&susfs_mutex_lock_sus_path);
 	SUSFS_LOGI("target_pathname: '%s', is successfully added to LH_SUS_PATH_LOOP\n", new_list->target_pathname);
 	info.err = 0;
@@ -272,6 +274,15 @@ int susfs_get_data_path(struct path *path) {
 	return kern_path("/data", LOOKUP_FOLLOW, path);
 }
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+
+bool susfs_has_sus_path_loop(void)
+{
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	return READ_ONCE(susfs_sus_path_loop_active);
+#else
+	return false;
+#endif
+}
 
 /* sus_mount */
 #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT

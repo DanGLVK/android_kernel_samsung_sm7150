@@ -289,6 +289,8 @@ void susfs_show_version(void __user **user_info);
 
 void susfs_start_sdcard_monitor_fn(void);
 
+bool susfs_has_sus_path_loop(void);
+
 /* susfs_init */
 void susfs_init(void);
 

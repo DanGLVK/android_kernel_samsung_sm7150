@@ -22,6 +22,7 @@ extern u32 susfs_zygote_sid;
 //   paths (and any other deferred susfs works) with the proper ksu_cred context
 //   applied internally, so we only need to queue it here.
 extern struct work_struct susfs_extra_works;
+extern bool susfs_has_sus_path_loop(void);
 
 #ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
 extern void susfs_try_umount(uid_t uid);
@@ -81,8 +82,10 @@ do_umount:
 	//   block here and reduce the risk of time side channel as much as possible.
 	//   susfs_extra_works is initialized in susfs_init() and its handler runs
 	//   susfs_run_sus_path_loop() (which now applies ksu_cred internally) on a
-	//   background kernel worker thread.
-	queue_work(system_wq, &susfs_extra_works);
+	//   background kernel worker thread. Skip the queue/wakeup entirely when
+	//   no sus_path_loop entries are registered.
+	if (susfs_has_sus_path_loop())
+		queue_work(system_wq, &susfs_extra_works);
 
 	susfs_set_current_proc_umounted();
 
