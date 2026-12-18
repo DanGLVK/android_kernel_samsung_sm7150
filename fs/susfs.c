@@ -48,6 +48,13 @@ bool susfs_starts_with(const char *str, const char *prefix) {
     return true;
 }
 
+/* char[N] ABI fields need not be NUL-terminated; reject them before
+ * strlen()/strcmp()/kern_path() can walk off our stack copy. */
+static inline bool susfs_abi_path_ok(const char *field, size_t size)
+{
+	return strnlen(field, size) < size;
+}
+
 /* sus_path */
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 DEFINE_STATIC_SRCU(susfs_srcu_sus_path_loop);
@@ -63,6 +70,15 @@ void susfs_add_sus_path(void __user **user_info) {
 
 	if (copy_from_user(&info, (struct st_susfs_sus_path __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
+		goto out_copy_to_user;
+	}
+
+	if (info.target_pathname[0] == '\0') {
+		info.err = -EINVAL;
+		goto out_copy_to_user;
+	}
+	if (!susfs_abi_path_ok(info.target_pathname, sizeof(info.target_pathname))) {
+		info.err = -ENAMETOOLONG;
 		goto out_copy_to_user;
 	}
 
@@ -116,9 +132,13 @@ void susfs_add_sus_path_loop(void __user **user_info) {
 		goto out_copy_to_user;
 	}
 
-	if (*info.target_pathname == '\0') {
+	if (info.target_pathname[0] == '\0') {
 		SUSFS_LOGE("target_pathname cannot be empty\n");
 		info.err = -EINVAL;
+		goto out_copy_to_user;
+	}
+	if (!susfs_abi_path_ok(info.target_pathname, sizeof(info.target_pathname))) {
+		info.err = -ENAMETOOLONG;
 		goto out_copy_to_user;
 	}
 
@@ -375,6 +395,10 @@ void susfs_add_sus_kstat(void __user **user_info) {
 		info.err = -EINVAL;
 		goto out_copy_to_user;
 	}
+	if (!susfs_abi_path_ok(info.target_pathname, sizeof(info.target_pathname))) {
+		info.err = -ENAMETOOLONG;
+		goto out_copy_to_user;
+	}
 
 	new_entry = kzalloc(sizeof(struct st_susfs_sus_kstat_hlist), GFP_KERNEL);
 	if (!new_entry) {
@@ -480,6 +504,11 @@ void susfs_update_sus_kstat(void __user **user_info) {
 
 	if (copy_from_user(&info, (struct st_susfs_sus_kstat __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
+		goto out_copy_to_user;
+	}
+
+	if (!susfs_abi_path_ok(info.target_pathname, sizeof(info.target_pathname))) {
+		info.err = -ENAMETOOLONG;
 		goto out_copy_to_user;
 	}
 
@@ -721,6 +750,11 @@ void susfs_add_try_umount(void __user **user_info) {
 		goto out_copy_to_user;
 	}
 
+	if (!susfs_abi_path_ok(info.target_pathname, sizeof(info.target_pathname))) {
+		info.err = -ENAMETOOLONG;
+		goto out_copy_to_user;
+	}
+
 	if (info.mnt_mode == TRY_UMOUNT_DEFAULT) {
 		info.mnt_mode = 0;
 	} else if (info.mnt_mode == TRY_UMOUNT_DETACH) {
@@ -776,6 +810,16 @@ void susfs_set_uname(void __user **user_info) {
 
 	if (copy_from_user(&info, (struct st_susfs_uname __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
+		goto out_copy_to_user;
+	}
+
+	if (info.release[0] == '\0' || info.version[0] == '\0') {
+		info.err = -EINVAL;
+		goto out_copy_to_user;
+	}
+	if (strnlen(info.release, sizeof(info.release)) == sizeof(info.release) ||
+	    strnlen(info.version, sizeof(info.version)) == sizeof(info.version)) {
+		info.err = -ENAMETOOLONG;
 		goto out_copy_to_user;
 	}
 
@@ -863,6 +907,11 @@ void susfs_set_cmdline_or_bootconfig(void __user **user_info) {
 		info->err = -EINVAL;
 		goto out_copy_to_user;
 	}
+	if (!susfs_abi_path_ok(info->fake_cmdline_or_bootconfig,
+			       sizeof(info->fake_cmdline_or_bootconfig))) {
+		info->err = -ENAMETOOLONG;
+		goto out_copy_to_user;
+	}
 
 	if (!fake_cmdline_or_bootconfig) {
 		fake_cmdline_or_bootconfig = (char *)kzalloc(SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE, GFP_KERNEL);
@@ -931,6 +980,13 @@ void susfs_add_open_redirect(void __user **user_info) {
 		SUSFS_LOGE("empty target_pathname\n");
                 goto out_copy_to_user;
         }
+
+	if (!susfs_abi_path_ok(info.target_pathname, sizeof(info.target_pathname)) ||
+	    !susfs_abi_path_ok(info.redirected_pathname, sizeof(info.redirected_pathname))) {
+		info.err = -ENAMETOOLONG;
+		SUSFS_LOGE("unterminated target_pathname or redirected_pathname\n");
+		goto out_copy_to_user;
+	}
 
 	if (info.uid_scheme < UID_NON_APP_PROC || info.uid_scheme > UID_UMOUNTED_PROC) {
 		info.err = -EINVAL;
@@ -1204,6 +1260,11 @@ void susfs_add_sus_map(void __user **user_info) {
 
 	if (copy_from_user(&info, (struct st_susfs_sus_map __user*)*user_info, sizeof(info))) {
 		info.err = -EFAULT;
+		goto out_copy_to_user;
+	}
+
+	if (!susfs_abi_path_ok(info.target_pathname, sizeof(info.target_pathname))) {
+		info.err = -ENAMETOOLONG;
 		goto out_copy_to_user;
 	}
 
