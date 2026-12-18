@@ -85,6 +85,9 @@ CONFIG_CMA=y
 CONFIG_ZSMALLOC=y
 CONFIG_PGTABLE_MAPPING=y
 CONFIG_SECCOMP=y
+# Keep per-process reclaim disabled: 9f0c45f5801f showed better FPS/swap behavior
+# with it off, and pascua28 commit 23745836c42e (CONFIG_PROCESS_RECLAIM=y) is not wanted.
+# CONFIG_PROCESS_RECLAIM is not set
 CONFIG_LRU_GEN=y
 CONFIG_LRU_GEN_ENABLED=y
 # CONFIG_UNMAP_KERNEL_AT_EL0 is not set
