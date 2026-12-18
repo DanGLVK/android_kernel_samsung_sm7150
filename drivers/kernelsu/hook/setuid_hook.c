@@ -1,87 +1,92 @@
-#include <linux/compiler.h>
-#include <linux/version.h>
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
-#include <linux/sched/signal.h>
-#endif
-#include <linux/slab.h>
-#include <linux/task_work.h>
-#include <linux/thread_info.h>
-#include <linux/seccomp.h>
-#include <linux/printk.h>
-#include <linux/sched.h>
-#include <linux/string.h>
-#include <linux/types.h>
-#include <linux/uaccess.h>
-#include <linux/uidgid.h>
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs_def.h>
+#endif // #ifdef CONFIG_KSU_SUSFS
 
-#include "policy/app_profile.h"
-#include "policy/allowlist.h"
-#include "policy/app_profile.h"
-#include "hook/setuid_hook.h"
-#include "klog.h" // IWYU pragma: keep
-#include "manager/manager_identity.h"
-#include "infra/seccomp_cache.h"
-#include "supercall/supercall.h"
-#include "hook/hook_manager.h"
-#include "feature/kernel_umount.h"
-#include "compat/kernel_compat.h"
-
-int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
+#ifdef CONFIG_KSU_SUSFS
+static inline bool is_zygote_isolated_service_uid(uid_t uid)
 {
-    // we rely on the fact that zygote always call setresuid(3) with same uids
+	uid %= 100000;
+	return (uid >= 99000 && uid < 100000);
+}
 
-    pr_info("handle_setresuid from %d to %d\n", old_uid, new_uid);
+static inline bool is_zygote_normal_app_uid(uid_t uid)
+{
+	uid %= 100000;
+	return (uid >= 10000 && uid < 19999);
+}
 
-    if (unlikely(is_uid_manager(new_uid))) {
+extern u32 susfs_zygote_sid;
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-        if (current->seccomp.mode == SECCOMP_MODE_FILTER && current->seccomp.filter) {
-            ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);
-        }
+// - susfs_extra_works is defined and initialized (via INIT_WORK) in fs/susfs.c.
+//   Its work handler, susfs_run_extra_works(), takes care of re-flagging sus
+//   paths (and any other deferred susfs works) with the proper ksu_cred context
+//   applied internally, so we only need to queue it here.
+extern struct work_struct susfs_extra_works;
+
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+extern void susfs_try_umount(uid_t uid);
+#endif // #ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+#endif // #ifdef CONFIG_KSU_SUSFS
+
+static __always_inline void ksu_handle_setresuid_cred(struct cred *new, const struct cred *old)
+{
+	if (!new || !old)
+		return;
+
+	uid_t new_uid = ksu_get_uid_t(new->uid);
+	uid_t old_uid = ksu_get_uid_t(old->uid);
+
+	// old process is not root, ignore it.
+	if (unlikely(!!old_uid))
+		return;
+
+	if (IS_ENABLED(CONFIG_KSU_DEBUG))
+		pr_info("handle_setresuid from %d to %d\n", old_uid, new_uid);
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	// Check if spawned process is isolated service first, and force to do umount if so
+	if (is_zygote_isolated_service_uid(new_uid)) {
+		goto do_umount;
+	}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+
+	// we dont have those new fancy things upstream has
+	// lets just do the original thing where we disable seccomp
+	if (unlikely(is_uid_manager(new_uid)))
+		goto install_ksu_fd;
+
+	if (ksu_is_allow_uid_for_current(new_uid))
+		goto kill_seccomp;
+
+	// Handle kernel umount
+	goto do_umount;
+
+install_ksu_fd:
+	pr_info("install fd for manager: %d\n", new_uid);
+	ksu_install_fd();
+
+kill_seccomp:
+	disable_seccomp();
+	set_thread_flag(TIF_KSU_MANAGED); // sucompat fast-path
+	return;
+do_umount:
+#ifndef CONFIG_KSU_SUSFS_TRY_UMOUNT
+	ksu_handle_umount(new, old);
 #else
-		disable_seccomp();
-#endif
+	susfs_try_umount(new_uid);
+#endif // #ifndef CONFIG_KSU_SUSFS_TRY_UMOUNT
 
-#ifdef KSU_KPROBES_HOOK
-        ksu_set_task_tracepoint_flag(current);
-#endif
+#ifdef CONFIG_KSU_SUSFS
+	// - defer extra susfs works to workqueue after do_umount so that we do not
+	//   block here and reduce the risk of time side channel as much as possible.
+	//   susfs_extra_works is initialized in susfs_init() and its handler runs
+	//   susfs_run_sus_path_loop() (which now applies ksu_cred internally) on a
+	//   background kernel worker thread.
+	queue_work(system_wq, &susfs_extra_works);
 
-        pr_info("install fd for manager: %d\n", new_uid);
-        ksu_install_fd();
-        return 0;
-    }
+	susfs_set_current_proc_umounted();
 
-    if (ksu_is_allow_uid_for_current(new_uid)) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-        if (current->seccomp.mode == SECCOMP_MODE_FILTER && current->seccomp.filter) {
-            ksu_seccomp_allow_cache(current->seccomp.filter, __NR_reboot);
-        }
-#else
-		disable_seccomp();
-#endif
-
-#ifdef KSU_KPROBES_HOOK
-		ksu_set_task_tracepoint_flag(current);
-#endif
-	} else {
-#ifdef KSU_KPROBES_HOOK
-		ksu_clear_task_tracepoint_flag_if_needed(current);
-#endif
-    }
-
-    // Handle kernel umount
-    ksu_handle_umount(old_uid, new_uid);
-
-    return 0;
+	return;
+#endif // #ifdef CONFIG_KSU_SUSFS
 }
 
-void __init ksu_setuid_hook_init(void)
-{
-	ksu_kernel_umount_init();
-}
-
-void __exit ksu_setuid_hook_exit(void)
-{
-	pr_info("ksu_core_exit\n");
-	ksu_kernel_umount_exit();
-}
