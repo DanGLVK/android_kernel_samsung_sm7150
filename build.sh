@@ -98,25 +98,6 @@ build_boot() {
         --output boot-$DEVICE.img
 }
 
-prepare_susfs() {
-    echo "-----------------------------------------------"
-    echo "Preparing SUSFS KSU module..."
-    echo "-----------------------------------------------"
-
-    cd "$KERNEL_DIR/fs/susfs/module"
-
-    mv "$KERNEL_DIR/out/fs/susfs/susfs_guard_lkm.ko" \
-        lkm/susfs_guard_lkm.ko
-
-    llvm-strip -d lkm/susfs_guard_lkm.ko
-    rm lkm/placeholder
-
-    zip -r9 \
-        "$KERNEL_DIR/susfs4ksu-lkm-${RELEASE_TS}.zip" .
-
-    cd "$KERNEL_DIR"
-}
-
 prepare_ak3() {
     cd AnyKernel3/
 
@@ -136,8 +117,5 @@ build_dtb
 build_dtbo
 if [[ "$DEVICE" == "m51" ]]; then
     build_boot
-    if [[ "$KSU_STATUS" == "y" ]]; then
-        prepare_susfs
-    fi
 fi
 prepare_ak3

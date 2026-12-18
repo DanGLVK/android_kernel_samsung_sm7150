@@ -107,15 +107,6 @@ jobs:
           name: LostPrime-${{ matrix.device.name }}-${{ matrix.ksu_status == 'y' && 'ksu' || 'non-ksu' }}_${{ needs.prepare.outputs.release_ts }}
           path: AnyKernel3/
 
-      - name: Upload SUSFS KSU module
-        if: matrix.device.name == 'm51' && matrix.ksu_status == 'y'
-        uses: actions/upload-artifact@v5
-        with:
-          name: susfs-module
-          path: susfs4ksu-lkm-${{ needs.prepare.outputs.release_ts }}.zip
-          if-no-files-found: error
-          retention-days: 1
-
       - name: Upload M51 images
         if: matrix.device.name == 'm51'
         uses: actions/upload-artifact@v5
@@ -172,6 +163,5 @@ jobs:
             artifacts/*.zip
             artifacts/m51/boot-m51.img
             artifacts/m51/dtbo-m51.img
-            artifacts/susfs-module/*.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
