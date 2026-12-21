@@ -39,8 +39,9 @@ enum prio_filter_site {
  * since isolated uids can hold live tasks.
  *
  * Queries passing who == -1 are stock: prio_filter_blocks() rejects
- * negative `who` up front (pf_appid_of() would be 67295, outside the
- * appid window).
+ * negative `who` up front.  Both caller and target are normalized with
+ * % 100000 and must fall in the normal Android appid window [10000, 20000);
+ * isolated-process and other non-app UIDs stay stock.
  */
 #define PF_NO_TASKS_UID		((int)(uid_t)-1)
 

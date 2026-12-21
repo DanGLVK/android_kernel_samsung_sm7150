@@ -17,7 +17,8 @@
  * caller-own queries deliberately stay stock.
  *
  * A call is filtered only when all of the following hold:
- *   - caller is a Zygote-seccomped application (TIF_SECCOMP, uid >= 10000)
+ *   - caller is a Zygote-seccomped normal application (TIF_SECCOMP,
+ *     normalized appid in [10000, 20000))
  *   - `which` selects PRIO_USER / IOPRIO_WHO_USER (target != caller)
  *   - the target appid (uid % 100000) is in [10000, 20000) and either has
  *     its bitmap bit set (hma mode) or blanket mode is on
@@ -81,14 +82,14 @@ static inline bool pf_appid_applicable(unsigned int appid)
 	return appid >= PF_APPID_FIRST && appid < PF_APPID_FIRST + PF_APPID_COUNT;
 }
 
-static inline unsigned int pf_appid_of(int who)
+static inline unsigned int pf_norm_uid(unsigned int uid)
 {
-	return ((unsigned int)who) % PF_USER_OFFSET;
+	return uid >= PF_USER_OFFSET ? uid % PF_USER_OFFSET : uid;
 }
 
-static __always_inline bool pf_caller_is_app(void)
+static inline unsigned int pf_appid_of(int who)
 {
-	return current_uid().val >= PF_APPID_FIRST;
+	return pf_norm_uid((unsigned int)who);
 }
 
 static inline bool pf_caller_is_seccomped(void)
@@ -104,6 +105,8 @@ static inline bool pf_caller_is_seccomped(void)
 
 bool prio_filter_blocks(enum prio_filter_site site, int which, int who)
 {
+	unsigned int cuid, target;
+
 	if ((site == PF_SITE_PRIO && which != PRIO_USER) ||
 	    (site == PF_SITE_IOPRIO && which != IOPRIO_WHO_USER))
 		return false;
@@ -111,17 +114,19 @@ bool prio_filter_blocks(enum prio_filter_site site, int which, int who)
 	if (!pf_caller_is_seccomped())
 		return false;
 
-	if (!pf_caller_is_app())
-		return false;
-
-	/* always answer caller-own queries normally */
-	if (who == current_uid().val)
+	cuid = pf_norm_uid(current_uid().val);
+	if (!pf_appid_applicable(cuid))
 		return false;
 
 	if (who < 0)
 		return false;
 
-	if (!pf_appid_applicable(pf_appid_of(who)))
+	target = pf_appid_of(who);
+	if (!pf_appid_applicable(target))
+		return false;
+
+	/* always answer caller-own queries normally */
+	if (target == cuid)
 		return false;
 
 	/* blanket mode: anything that is not the caller's own uid reads
@@ -129,7 +134,7 @@ bool prio_filter_blocks(enum prio_filter_site site, int which, int who)
 	if (pf_blanket)
 		return true;
 
-	return test_bit(pf_appid_of(who) - PF_APPID_FIRST, pf_bitmap);
+	return test_bit(target - PF_APPID_FIRST, pf_bitmap);
 }
 EXPORT_SYMBOL_GPL(prio_filter_blocks);
 

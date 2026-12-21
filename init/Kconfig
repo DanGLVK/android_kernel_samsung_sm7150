@@ -2177,7 +2177,8 @@ config PRIO_FILTER
 	  when a Zygote-seccomped application looks up another application
 	  id through getpriority()/setpriority() (PRIO_USER) or the ioprio
 	  family (IOPRIO_WHO_USER).  Caller-own queries stay stock and only
-	  normal app processes (uid >= 10000, seccomped) are ever filtered.
+	  seccomped callers with a normalized appid in 10000..19999 are ever
+	  filtered; targets must also be in that appid window.
 
 	  The scan it defeats walks every app uid with getpriority(2) and
 	  correlates "running" answers with PackageManager associations
