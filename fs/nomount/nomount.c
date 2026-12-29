@@ -1336,11 +1336,11 @@ static int nm_getattr(IDMAP_ARG const struct path *path, struct kstat *stat, u32
 #endif
     struct inode *r_inode, *v_inode = d_backing_inode(dentry);
     struct nm_inode_info *info = v_inode->i_private;
-    bool inmutable = false;
+    bool immutable = false;
     int res = 0;
 
     if (unlikely(!info)) return -EIO;
-    if (nm_is_immutable_fs(v_inode->i_sb)) { inmutable = true; goto fill; }
+    if (nm_is_immutable_fs(v_inode->i_sb)) { immutable = true; goto fill; }
     if (unlikely(!(r_inode = info->r_inode) || !r_inode->i_nlink || !r_inode->i_op || !r_inode->i_op->getattr)) goto fill;
 
 #ifndef NM_HAS_GETATTR_REQUEST_MASK
@@ -1361,10 +1361,12 @@ fill:
 #else
     generic_fillattr(IDMAP_CALL v_inode, stat);
 #endif
-    if (inmutable) {
+#ifdef NM_HAS_GETATTR_REQUEST_MASK
+    if (immutable) {
         stat->attributes |= STATX_ATTR_IMMUTABLE;
         stat->attributes_mask |= (STATX_ATTR_IMMUTABLE | STATX_ATTR_COMPRESSED);
     }
+#endif
     return 0;
 }
 
