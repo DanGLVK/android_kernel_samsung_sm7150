@@ -15,7 +15,7 @@
 
 /** UID gating **/
 static bool nm_block_isolated_uids = false;
-static DEFINE_STATIC_KEY_FALSE(nm_uid_check_key);
+static struct static_key_false nm_uid_check_key;
 
 static __always_inline bool nm_uid_check_live(void)
 {
@@ -1363,8 +1363,12 @@ fill:
 #endif
 #ifdef NM_HAS_GETATTR_REQUEST_MASK
     if (immutable) {
+#ifdef NM_HAS_KSTAT_ATTRIBUTES
         stat->attributes |= STATX_ATTR_IMMUTABLE;
+#endif
+#ifdef NM_HAS_KSTAT_ATTRIBUTES_MASK
         stat->attributes_mask |= (STATX_ATTR_IMMUTABLE | STATX_ATTR_COMPRESSED);
+#endif
     }
 #endif
     return 0;
@@ -3129,6 +3133,7 @@ static struct kobject *mod_kobj_parent_backup;
 
 static int __init nomount_init(void)
 {
+    mutex_init(&nm_mutex);
     int ret = register_key_type(&nm_key_type);
     if (ret) {
         nm_err("Failed to register key type (err: %d)\n", ret);
