@@ -21,12 +21,14 @@
 #include <linux/init.h>
 #include <linux/module.h>
 #include <linux/crypto.h>
+#include <linux/spinlock.h>
 #include <linux/vmalloc.h>
 #include <linux/lz4.h>
 #include <crypto/internal/scompress.h>
 
 struct lz4_ctx {
 	void *lz4_comp_mem;
+	spinlock_t lock;
 };
 
 static void *lz4_alloc_ctx(struct crypto_scomp *tfm)
@@ -47,6 +49,9 @@ static int lz4_init(struct crypto_tfm *tfm)
 	ctx->lz4_comp_mem = lz4_alloc_ctx(NULL);
 	if (IS_ERR(ctx->lz4_comp_mem))
 		return -ENOMEM;
+
+	spin_lock_init(&ctx->lock);
+	LZ4_resetStream((LZ4_stream_t *)ctx->lz4_comp_mem);
 
 	return 0;
 }
@@ -87,8 +92,21 @@ static int lz4_compress_crypto(struct crypto_tfm *tfm, const u8 *src,
 			       unsigned int slen, u8 *dst, unsigned int *dlen)
 {
 	struct lz4_ctx *ctx = crypto_tfm_ctx(tfm);
+	unsigned long flags;
+	int out_len;
 
-	return __lz4_compress_crypto(src, slen, dst, dlen, ctx->lz4_comp_mem);
+	spin_lock_irqsave(&ctx->lock, flags);
+	out_len = LZ4_compress_fast_extState_fastReset(ctx->lz4_comp_mem,
+		src, dst, slen, *dlen, LZ4_ACCELERATION_DEFAULT);
+	if (!out_len)
+		LZ4_resetStream((LZ4_stream_t *)ctx->lz4_comp_mem);
+	spin_unlock_irqrestore(&ctx->lock, flags);
+
+	if (!out_len)
+		return -EINVAL;
+
+	*dlen = out_len;
+	return 0;
 }
 
 static int __lz4_decompress_crypto(const u8 *src, unsigned int slen,

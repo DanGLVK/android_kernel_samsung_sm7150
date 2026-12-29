@@ -68,9 +68,9 @@
 #define LZ4_HASHTABLESIZE (1 << LZ4_MEMORY_USAGE)
 #define LZ4_HASH_SIZE_U32 (1 << LZ4_HASHLOG)
 
-#define LZ4HC_MIN_CLEVEL			3
+#define LZ4HC_MIN_CLEVEL			2
 #define LZ4HC_DEFAULT_CLEVEL			9
-#define LZ4HC_MAX_CLEVEL			16
+#define LZ4HC_MAX_CLEVEL			12
 
 #define LZ4HC_DICTIONARY_LOGSIZE 16
 #define LZ4HC_MAXD (1<<LZ4HC_DICTIONARY_LOGSIZE)
@@ -85,69 +85,35 @@
 #define LZ4_STREAMSIZE_U64 ((1 << (LZ4_MEMORY_USAGE - 3)) + 4)
 #define LZ4_STREAMSIZE	(LZ4_STREAMSIZE_U64 * sizeof(unsigned long long))
 
-#define LZ4_STREAMHCSIZE        262192
-#define LZ4_STREAMHCSIZE_SIZET (262192 / sizeof(size_t))
+/*
+ * LZ4HC_MEM_COMPRESS includes the optional parser workspace required by
+ * upstream v1.12 levels 10-12, so no stack or heap allocation is needed
+ * in the compression path.
+ */
+#define LZ4_STREAMHCSIZE        327784
+#define LZ4_STREAMHCSIZE_SIZET (LZ4_STREAMHCSIZE / sizeof(size_t))
 
 #define LZ4_STREAMDECODESIZE_U64	4
 #define LZ4_STREAMDECODESIZE		 (LZ4_STREAMDECODESIZE_U64 * \
 	sizeof(unsigned long long))
 
 /*
- * LZ4_stream_t - information structure to track an LZ4 stream.
+ * These unions are opaque to kernel callers.  Their sizes and alignment
+ * match the corresponding upstream v1.12 LZ4 state types.
  */
-typedef struct {
-	uint32_t hashTable[LZ4_HASH_SIZE_U32];
-	uint32_t currentOffset;
-	uint32_t initCheck;
-	const uint8_t *dictionary;
-	uint8_t *bufferStart;
-	uint32_t dictSize;
-} LZ4_stream_t_internal;
 typedef union {
 	unsigned long long table[LZ4_STREAMSIZE_U64];
-	LZ4_stream_t_internal internal_donotuse;
+	unsigned char minStateSize[LZ4_STREAMSIZE];
 } LZ4_stream_t;
 
-/*
- * LZ4_streamHC_t - information structure to track an LZ4HC stream.
- */
-typedef struct {
-	unsigned int	 hashTable[LZ4HC_HASHTABLESIZE];
-	unsigned short	 chainTable[LZ4HC_MAXD];
-	/* next block to continue on current prefix */
-	const unsigned char *end;
-	/* All index relative to this position */
-	const unsigned char *base;
-	/* alternate base for extDict */
-	const unsigned char *dictBase;
-	/* below that point, need extDict */
-	unsigned int	 dictLimit;
-	/* below that point, no more dict */
-	unsigned int	 lowLimit;
-	/* index from which to continue dict update */
-	unsigned int	 nextToUpdate;
-	unsigned int	 compressionLevel;
-} LZ4HC_CCtx_internal;
 typedef union {
 	size_t table[LZ4_STREAMHCSIZE_SIZET];
-	LZ4HC_CCtx_internal internal_donotuse;
+	unsigned char minStateSize[LZ4_STREAMHCSIZE];
 } LZ4_streamHC_t;
 
-/*
- * LZ4_streamDecode_t - information structure to track an
- *	LZ4 stream during decompression.
- *
- * init this structure using LZ4_setStreamDecode (or memset()) before first use
- */
-typedef struct {
-	const uint8_t *externalDict;
-	size_t extDictSize;
-	const uint8_t *prefixEnd;
-	size_t prefixSize;
-} LZ4_streamDecode_t_internal;
 typedef union {
 	unsigned long long table[LZ4_STREAMDECODESIZE_U64];
-	LZ4_streamDecode_t_internal internal_donotuse;
+	unsigned char minStateSize[LZ4_STREAMDECODESIZE];
 } LZ4_streamDecode_t;
 
 /*-************************************************************************
@@ -220,6 +186,23 @@ int LZ4_compress_default(const char *source, char *dest, int inputSize,
  */
 int LZ4_compress_fast(const char *source, char *dest, int inputSize,
 	int maxOutputSize, int acceleration, void *wrkmem);
+
+/**
+ * LZ4_compress_fast_extState_fastReset() - Compress using a persistent state
+ * @state: state previously initialized with LZ4_resetStream()
+ * @source: source address of the original data
+ * @dest: output buffer address of the compressed data
+ * @inputSize: size of the input data
+ * @maxOutputSize: size of buffer 'dest'
+ * @acceleration: acceleration factor
+ *
+ * Like LZ4_compress_fast(), but reuses an initialized workspace.  The
+ * caller must serialize access to @state.
+ *
+ * Return: number of bytes written into 'dest' or 0 on failure
+ */
+int LZ4_compress_fast_extState_fastReset(void *state, const char *source,
+	char *dest, int inputSize, int maxOutputSize, int acceleration);
 
 /**
  * LZ4_compress_destSize() - Compress as much data as possible
@@ -333,7 +316,7 @@ int LZ4_decompress_safe_partial(const char *source, char *dest,
  *	which must be already allocated
  * @compressionLevel: Recommended values are between 4 and 9, although any
  *	value between 1 and LZ4HC_MAX_CLEVEL will work.
- *	Values >LZ4HC_MAX_CLEVEL behave the same as 16.
+ *	Values >LZ4HC_MAX_CLEVEL behave the same as LZ4HC_MAX_CLEVEL.
  * @wrkmem: address of the working memory.
  *	This requires 'wrkmem' of size LZ4HC_MEM_COMPRESS.
  *
@@ -351,7 +334,7 @@ int LZ4_compress_HC(const char *src, char *dst, int srcSize, int dstCapacity,
  * @streamHCPtr: pointer to the 'LZ4_streamHC_t' structure
  * @compressionLevel: Recommended values are between 4 and 9, although any
  *	value between 1 and LZ4HC_MAX_CLEVEL will work.
- *	Values >LZ4HC_MAX_CLEVEL behave the same as 16.
+ *	Values >LZ4HC_MAX_CLEVEL behave the same as LZ4HC_MAX_CLEVEL.
  *
  * An LZ4_streamHC_t structure can be allocated once
  * and re-used multiple times.
