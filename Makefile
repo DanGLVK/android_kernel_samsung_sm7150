@@ -750,24 +750,6 @@ ifdef CONFIG_CC_OPTIMIZE_FOR_SIZE
 KBUILD_CFLAGS   += -Os
 else
 KBUILD_CFLAGS   += -O3
-ifeq ($(cc-name),gcc)
-KBUILD_CFLAGS	+= -mcpu=cortex-a76+crc+crypto -mtune=cortex-a76 -march=armv8.2-a+crc+crypto
-endif
-ifeq ($(cc-name),clang)
-# Enable hot cold split optimization
-KBUILD_CFLAGS	+= -mllvm -hot-cold-split=true
-# Enable MLGO optimizations for register allocation
-KBUILD_CFLAGS	+= -mllvm -regalloc-enable-advisor=release
-KBUILD_LDFLAGS	+= -O3 --plugin-opt=O3
-KBUILD_LDFLAGS	+= -mllvm -regalloc-enable-advisor=release
-KBUILD_LDFLAGS	+= -mllvm -enable-ml-inliner=release
-endif
-endif
-
-ifeq ($(cc-name),clang)
-KBUILD_CFLAGS	+= -march=armv8.2-a+lse+fp16+dotprod -mcpu=cortex-a55+crypto+crc
-else
-KBUILD_CFLAGS	+= -march=armv8.2-a+lse+fp16+dotprod -mcpu=cortex-a76.cortex-a55+crypto+crc
 endif
 
 # Tell gcc to never replace conditional load with a non-conditional one
@@ -942,11 +924,10 @@ LDFLAGS		+= --thinlto-cache-dir=.thinlto-cache
 else
 lto-clang-flags	:= -flto
 endif
-KBUILD_CFLAGS	+= -mllvm -unroll-threshold=600
 lto-clang-flags += -fvisibility=default $(call cc-option, -fsplit-lto-unit)
 
-# Tuned: avoid ThinLTO over-inlining (kurtnettle uses 5, old branch used 40)
-LD_FLAGS_LTO_CLANG := -mllvm -import-instr-limit=15
+# Limit inlining across translation units to reduce binary size
+LD_FLAGS_LTO_CLANG := -mllvm -import-instr-limit=5
 
 KBUILD_LDFLAGS += $(LD_FLAGS_LTO_CLANG)
 KBUILD_LDFLAGS_MODULE += $(LD_FLAGS_LTO_CLANG)
