@@ -64,6 +64,10 @@
 	: (isize) + ((isize)/255) + 16)
 
 #define LZ4_ACCELERATION_DEFAULT 1
+#define LZ4_DECOMPRESS_INPLACE_MARGIN(compressedSize) \
+	(((compressedSize) >> 8) + 65)
+#define LZ4_DECOMPRESS_INPLACE_BUFFER_SIZE(decompressedSize) \
+	((decompressedSize) + LZ4_DECOMPRESS_INPLACE_MARGIN(decompressedSize))
 #define LZ4_HASHLOG	 (LZ4_MEMORY_USAGE-2)
 #define LZ4_HASHTABLESIZE (1 << LZ4_MEMORY_USAGE)
 #define LZ4_HASH_SIZE_U32 (1 << LZ4_HASHLOG)

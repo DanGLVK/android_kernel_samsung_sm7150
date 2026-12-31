@@ -13,7 +13,7 @@
 
 #define LZ4_MAX_DISTANCE_PAGES	(DIV_ROUND_UP(LZ4_DISTANCE_MAX, PAGE_SIZE) + 1)
 #ifndef LZ4_DECOMPRESS_INPLACE_MARGIN
-#define LZ4_DECOMPRESS_INPLACE_MARGIN(srcsize)  (((srcsize) >> 8) + 32)
+#error "LZ4_DECOMPRESS_INPLACE_MARGIN must be defined by linux/lz4.h"
 #endif
 
 struct z_erofs_decompressor {
