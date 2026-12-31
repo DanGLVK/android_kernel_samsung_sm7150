@@ -20,7 +20,6 @@
 #define LZ4_memcpy(d, s, n) __builtin_memcpy((d), (s), (n))
 #define LZ4_memmove(d, s, n) __builtin_memmove((d), (s), (n))
 #define LZ4_memset(p, v, n) __builtin_memset((p), (v), (n))
-#define LZ4_HEAPMODE 1
 #define LZ4LIB_VISIBILITY static __attribute__((unused))
 #define LZ4_FORCE_NOINLINE static __attribute__((__noinline__))
 #define LZ4_SEPARATE_FUNCTION LZ4_FORCE_NOINLINE
@@ -33,6 +32,7 @@
 #include <linux/types.h>
 #include <linux/decompress/mm.h>
 #include <linux/compiler.h>
+#include <linux/kernel.h>
 
 #include <asm/unaligned.h>
 
@@ -168,6 +168,12 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 				goto exit_2;
 			}
 		}
+
+		if (chunksize > INT_MAX ||
+		    (!fill && chunksize > (size_t)size)) {
+			error("data corrupted");
+			goto exit_2;
+		}
 #ifdef PREBOOT
 		if (out_len >= uncomp_chunksize) {
 			dest_len = uncomp_chunksize;
@@ -184,6 +190,12 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 			error("Decoding failed");
 			goto exit_2;
 		}
+#ifdef PREBOOT
+		if (ret != (int)dest_len) {
+			error("Decoding failed");
+			goto exit_2;
+		}
+#endif
 		dest_len = ret;
 
 		ret = -1;
