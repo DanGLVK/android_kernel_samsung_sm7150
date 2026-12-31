@@ -10,12 +10,27 @@
 
 #ifdef STATIC
 #define PREBOOT
-#include "lz4/lz4_decompress.c"
+/*
+ * Include the vendored LZ4 block decoder for pre-boot use.  Compile it
+ * freestanding and internal to this translation unit.
+ */
+#define LZ4_FREESTANDING 1
+#define LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION 1
+#define LZ4_STATIC_LINKING_ONLY_DISABLE_DECOMPRESS_FAST 1
+#define LZ4_memcpy(d, s, n) __builtin_memcpy((d), (s), (n))
+#define LZ4_memmove(d, s, n) __builtin_memmove((d), (s), (n))
+#define LZ4_memset(p, v, n) __builtin_memset((p), (v), (n))
+#define LZ4_HEAPMODE 1
+#define LZ4LIB_VISIBILITY static __attribute__((unused))
+#define LZ4_FORCE_NOINLINE static __attribute__((__noinline__))
+#define LZ4_SEPARATE_FUNCTION LZ4_FORCE_NOINLINE
+#define LZ4_DISABLE_DEPRECATE_WARNINGS
+#include "lz4/lz4.c"
 #else
 #include <linux/decompress/unlz4.h>
+#include <linux/lz4.h>
 #endif
 #include <linux/types.h>
-#include <linux/lz4.h>
 #include <linux/decompress/mm.h>
 #include <linux/compiler.h>
 
@@ -159,19 +174,17 @@ STATIC inline int INIT unlz4(u8 *input, long in_len,
 			out_len -= dest_len;
 		} else
 			dest_len = out_len;
-
-		ret = LZ4_decompress_fast(inp, outp, dest_len);
-		chunksize = ret;
 #else
 		dest_len = uncomp_chunksize;
-
-		ret = LZ4_decompress_safe(inp, outp, chunksize, dest_len);
-		dest_len = ret;
 #endif
+
+		ret = LZ4_decompress_safe(inp, outp, (int)chunksize,
+					  (int)dest_len);
 		if (ret < 0) {
 			error("Decoding failed");
 			goto exit_2;
 		}
+		dest_len = ret;
 
 		ret = -1;
 		if (flush && flush(outp, dest_len) != dest_len)
