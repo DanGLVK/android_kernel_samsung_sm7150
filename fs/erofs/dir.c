@@ -5,6 +5,8 @@
  */
 #include "internal.h"
 
+#define EROFS_MAX_DIR_RA_PAGES	4
+
 static const unsigned char erofs_filetype_table[EROFS_FT_MAX] = {
 	[EROFS_FT_UNKNOWN]	= DT_UNKNOWN,
 	[EROFS_FT_REG_FILE]	= DT_REG,
@@ -83,6 +85,7 @@ static int erofs_readdir(struct file *f, struct dir_context *ctx)
 	struct inode *dir = file_inode(f);
 	struct address_space *mapping = dir->i_mapping;
 	const size_t dirsize = i_size_read(dir);
+	const unsigned int total_blocks = DIV_ROUND_UP(dirsize, EROFS_BLKSIZ);
 	unsigned int i = ctx->pos / EROFS_BLKSIZ;
 	unsigned int ofs = ctx->pos % EROFS_BLKSIZ;
 	int err = 0;
@@ -92,6 +95,18 @@ static int erofs_readdir(struct file *f, struct dir_context *ctx)
 		struct page *dentry_page;
 		struct erofs_dirent *de;
 		unsigned int nameoff, maxsize;
+		unsigned int remaining = total_blocks - i;
+		unsigned long ra_pages = 0;
+
+		if (remaining > 1 && f->f_ra.ra_pages) {
+			ra_pages = min_t(unsigned long, remaining,
+					 EROFS_MAX_DIR_RA_PAGES);
+			ra_pages = min_t(unsigned long, ra_pages,
+					 f->f_ra.ra_pages);
+			if (!ra_has_index(&f->f_ra, i))
+				page_cache_sync_readahead(mapping, &f->f_ra, f,
+							  i, ra_pages);
+		}
 
 		dentry_page = read_mapping_page(mapping, i, NULL);
 		if (dentry_page == ERR_PTR(-ENOMEM)) {
@@ -104,6 +119,10 @@ static int erofs_readdir(struct file *f, struct dir_context *ctx)
 			err = -EFSCORRUPTED;
 			break;
 		}
+
+		if (ra_pages && PageReadahead(dentry_page))
+			page_cache_async_readahead(mapping, &f->f_ra, f,
+						   dentry_page, i, ra_pages);
 
 		de = (struct erofs_dirent *)kmap(dentry_page);
 
