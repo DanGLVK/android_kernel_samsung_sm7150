@@ -606,7 +606,8 @@ static int z_erofs_lookup_collection(struct z_erofs_collector *clt,
 
 static int z_erofs_register_collection(struct z_erofs_collector *clt,
 				       struct inode *inode,
-				       struct erofs_map_blocks *map)
+				       struct erofs_map_blocks *map,
+				       bool readahead)
 {
 	struct z_erofs_pcluster *pcl;
 	struct z_erofs_collection *cl;
@@ -628,6 +629,8 @@ static int z_erofs_register_collection(struct z_erofs_collector *clt,
 		pcl->algorithmformat = Z_EROFS_COMPRESSION_LZ4;
 	else
 		pcl->algorithmformat = Z_EROFS_COMPRESSION_SHIFTED;
+
+	pcl->readahead = readahead;
 
 	/* new pclusters should be claimed as type 1, primary and followed */
 	pcl->next = clt->owned_head;
@@ -660,7 +663,8 @@ static int z_erofs_register_collection(struct z_erofs_collector *clt,
 
 static int z_erofs_collector_begin(struct z_erofs_collector *clt,
 				   struct inode *inode,
-				   struct erofs_map_blocks *map)
+				   struct erofs_map_blocks *map,
+				   bool readahead)
 {
 	int ret;
 
@@ -678,7 +682,7 @@ static int z_erofs_collector_begin(struct z_erofs_collector *clt,
 repeat:
 	ret = z_erofs_lookup_collection(clt, inode, map);
 	if (ret == -ENOENT) {
-		ret = z_erofs_register_collection(clt, inode, map);
+		ret = z_erofs_register_collection(clt, inode, map, readahead);
 
 		/* someone registered at the same time, give another try */
 		if (ret == -EAGAIN) {
@@ -689,6 +693,9 @@ repeat:
 
 	if (ret)
 		return ret;
+
+	if (!readahead)
+		clt->pcl->readahead = false;
 
 	z_erofs_pagevec_ctor_init(&clt->vector, Z_EROFS_NR_INLINE_PAGEVECS,
 				  clt->cl->pagevec, clt->cl->vcnt);
@@ -811,7 +818,7 @@ restart_now:
 	if (!(map->m_flags & EROFS_MAP_MAPPED))
 		goto hitted;
 
-	err = z_erofs_collector_begin(clt, inode, map);
+	err = z_erofs_collector_begin(clt, inode, map, fe->readahead);
 	if (err)
 		goto err_out;
 
@@ -1174,7 +1181,8 @@ static int z_erofs_decompress_pcluster(struct super_block *sb,
 					.outputsize = outputsize,
 					.alg = pcl->algorithmformat,
 					.inplace_io = overlapped,
-					.partial_decoding = partial
+					.partial_decoding = partial,
+					.readahead = pcl->readahead
 				 }, pagepool);
 
 out:
@@ -1220,6 +1228,7 @@ out:
 
 	cl->nr_pages = 0;
 	cl->vcnt = 0;
+	pcl->readahead = false;
 
 	/* all cl locks MUST be taken before the following line */
 	WRITE_ONCE(pcl->next, Z_EROFS_PCLUSTER_NIL);
