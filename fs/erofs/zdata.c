@@ -72,7 +72,7 @@ static struct z_erofs_pcluster *z_erofs_alloc_pcluster(unsigned int nrpages)
 		if (nrpages > pcs->maxpages)
 			continue;
 
-		pcl = kmem_cache_zalloc(pcs->slab, GFP_NOFS);
+		pcl = kmem_cache_zalloc(pcs->slab, GFP_KERNEL);
 		if (!pcl)
 			return ERR_PTR(-ENOMEM);
 		pcl->pclusterpages = nrpages;
@@ -344,6 +344,7 @@ struct z_erofs_decompress_frontend {
 
 	/* used for applying cache strategy on the fly */
 	bool backmost;
+	bool readahead;
 	erofs_off_t headoffset;
 };
 
@@ -855,14 +856,21 @@ retry:
 				  clt->mode >= COLLECT_PRIMARY_FOLLOWED);
 	/* should allocate an additional short-lived page for pagevec */
 	if (err == -EAGAIN) {
-		struct page *const newpage =
-				alloc_page(GFP_NOFS | __GFP_NOFAIL);
+		gfp_t gfp = GFP_KERNEL | (fe->readahead ?
+				__GFP_NORETRY | __GFP_NOWARN : __GFP_NOFAIL);
+		struct page *const newpage = alloc_page(gfp);
 
+		if (!newpage) {
+			err = -ENOMEM;
+			goto err_out;
+		}
 		set_page_private(newpage, Z_EROFS_SHORTLIVED_PAGE);
 		err = z_erofs_attach_page(clt, newpage,
 					  Z_EROFS_PAGE_TYPE_EXCLUSIVE, true);
 		if (!err)
 			goto retry;
+		set_page_private(newpage, 0);
+		list_add(&newpage->lru, pagepool);
 	}
 
 	if (err)
@@ -999,23 +1007,66 @@ static int z_erofs_decompress_pcluster(struct super_block *sb,
 
 	if (nr_pages <= Z_EROFS_VMAP_ONSTACK_PAGES) {
 		pages = pages_onstack;
-	} else if (nr_pages <= Z_EROFS_VMAP_GLOBAL_PAGES &&
-		   mutex_trylock(&z_pagemap_global_lock)) {
-		pages = z_pagemap_global;
 	} else {
-		gfp_t gfp_flags = GFP_KERNEL;
-
-		if (nr_pages > Z_EROFS_VMAP_GLOBAL_PAGES)
-			gfp_flags |= __GFP_NOFAIL;
-
 		pages = kvmalloc_array(nr_pages, sizeof(struct page *),
-				       gfp_flags);
+				       GFP_KERNEL);
 
 		/* fallback to global pagemap for the lowmem scenario */
-		if (!pages) {
+		if (!pages && nr_pages <= Z_EROFS_VMAP_GLOBAL_PAGES) {
 			mutex_lock(&z_pagemap_global_lock);
 			pages = z_pagemap_global;
 		}
+	}
+
+	compressed_pages = pcl->compressed_pages;
+	if (!pages) {
+		err = -ENOMEM;
+		z_erofs_pagevec_ctor_init(&ctor, Z_EROFS_NR_INLINE_PAGEVECS,
+					  cl->pagevec, 0);
+		for (i = 0; i < cl->vcnt; ++i) {
+			struct page *old_curr = ctor.curr;
+			struct page *old_next = ctor.next;
+			bool pagedown = (ctor.index >= ctor.nr);
+
+			page = z_erofs_pagevec_dequeue(&ctor, &page_type);
+
+			/* all pages in pagevec ought to be valid */
+			DBG_BUGON(!page);
+			DBG_BUGON(z_erofs_page_is_invalidated(page));
+
+			if (pagedown && old_curr &&
+			    !z_erofs_put_shortlivedpage(pagepool, old_curr)) {
+				SetPageError(old_curr);
+				z_erofs_onlinepage_endio(old_curr);
+			}
+
+			/*
+			 * Keep the page chosen as ctor.next locked until
+			 * pagedown unmaps it (or ctor_exit), so a file page
+			 * cannot be reclaimed while still serving as the next
+			 * pagevec slab.
+			 */
+			if (ctor.next != (pagedown ? NULL : old_next))
+				continue;
+
+			if (z_erofs_put_shortlivedpage(pagepool, page))
+				continue;
+
+			SetPageError(page);
+			z_erofs_onlinepage_endio(page);
+		}
+		z_erofs_pagevec_ctor_exit(&ctor, true);
+		if (ctor.curr &&
+		    !z_erofs_put_shortlivedpage(pagepool, ctor.curr)) {
+			SetPageError(ctor.curr);
+			z_erofs_onlinepage_endio(ctor.curr);
+		}
+		if (ctor.next &&
+		    !z_erofs_put_shortlivedpage(pagepool, ctor.next)) {
+			SetPageError(ctor.next);
+			z_erofs_onlinepage_endio(ctor.next);
+		}
+		goto out;
 	}
 
 	for (i = 0; i < nr_pages; ++i)
@@ -1059,7 +1110,6 @@ static int z_erofs_decompress_pcluster(struct super_block *sb,
 	z_erofs_pagevec_ctor_exit(&ctor, true);
 
 	overlapped = false;
-	compressed_pages = pcl->compressed_pages;
 
 	for (i = 0; i < pcl->pclusterpages; ++i) {
 		unsigned int pagenr;
@@ -1136,32 +1186,37 @@ out:
 			continue;
 
 		/* recycle all individual short-lived pages */
-		(void)z_erofs_put_shortlivedpage(pagepool, page);
+		if (!z_erofs_put_shortlivedpage(pagepool, page) && !pages) {
+			SetPageError(page);
+			z_erofs_onlinepage_endio(page);
+		}
 
 		WRITE_ONCE(compressed_pages[i], NULL);
 	}
 
-	for (i = 0; i < nr_pages; ++i) {
-		page = pages[i];
-		if (!page)
-			continue;
+	if (pages) {
+		for (i = 0; i < nr_pages; ++i) {
+			page = pages[i];
+			if (!page)
+				continue;
 
-		DBG_BUGON(z_erofs_page_is_invalidated(page));
+			DBG_BUGON(z_erofs_page_is_invalidated(page));
 
-		/* recycle all individual short-lived pages */
-		if (z_erofs_put_shortlivedpage(pagepool, page))
-			continue;
+			/* recycle all individual short-lived pages */
+			if (z_erofs_put_shortlivedpage(pagepool, page))
+				continue;
 
-		if (err < 0)
-			SetPageError(page);
+			if (err < 0)
+				SetPageError(page);
 
-		z_erofs_onlinepage_endio(page);
+			z_erofs_onlinepage_endio(page);
+		}
+
+		if (pages == z_pagemap_global)
+			mutex_unlock(&z_pagemap_global_lock);
+		else if (pages != pages_onstack)
+			kvfree(pages);
 	}
-
-	if (pages == z_pagemap_global)
-		mutex_unlock(&z_pagemap_global_lock);
-	else if (pages != pages_onstack)
-		kvfree(pages);
 
 	cl->nr_pages = 0;
 	cl->vcnt = 0;
@@ -1447,7 +1502,7 @@ static void z_erofs_submit_queue(struct super_block *sb,
 
 			page = pickup_page_for_submission(pcl, i++, pagepool,
 							  MNGD_MAPPING(sbi),
-							  GFP_NOFS);
+							  GFP_KERNEL);
 			if (!page)
 				continue;
 
@@ -1564,6 +1619,7 @@ static int z_erofs_readpages(struct file *filp, struct address_space *mapping,
 			      nr_pages, false);
 
 	f.headoffset = (erofs_off_t)lru_to_page(pages)->index << PAGE_SHIFT;
+	f.readahead = true;
 
 	for (; nr_pages; --nr_pages) {
 		struct page *page = lru_to_page(pages);

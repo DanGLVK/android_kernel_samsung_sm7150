@@ -80,7 +80,7 @@ int erofs_register_workgroup(struct super_block *sb,
 		return -EINVAL;
 	}
 
-	err = radix_tree_preload(GFP_NOFS);
+	err = radix_tree_preload(GFP_KERNEL);
 	if (err)
 		return err;
 

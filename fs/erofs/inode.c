@@ -68,7 +68,7 @@ static struct page *erofs_read_inode(struct inode *inode,
 		} else {
 			const unsigned int gotten = PAGE_SIZE - *ofs;
 
-			copied = kmalloc(vi->inode_isize, GFP_NOFS);
+			copied = kmalloc(vi->inode_isize, GFP_KERNEL);
 			if (!copied) {
 				err = -ENOMEM;
 				goto err_out;
